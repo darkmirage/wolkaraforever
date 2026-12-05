@@ -22,7 +22,7 @@ index e37131d..9b44679 100644
  
  // The guest screen's pixels per point, defined in Screens.m.
  CGFloat AKGuestBackingScale(void);
-@@ -578,9 +579,14 @@ static BOOL AKMobileInterface(void) {
+@@ -578,15 +579,14 @@ static BOOL AKMobileInterface(void) {
      ]];
      [self touchTrackpadChanged:_touchControls.trackpadEnabled];
  }
@@ -31,7 +31,13 @@ index e37131d..9b44679 100644
 +// unfolded phone held upright takes the top screen and leaves the bottom one to the controls.
 +// The HUD goes with them, drawn there at its own size rather than scaled with the game.
  - (void)layoutTouchControlsIn:(UIView *)parent {
--    if (parent != self && !CGRectEqualToRect(self.frame, parent.bounds)) self.frame = parent.bounds;
+-    if (parent == self) return;
+-    // Size and centre, not frame: the password keyboard slides the game up with a transform, which a frame
+-    // compared and set here on every layout would undo.
+-    CGRect area = parent.bounds;
+-    CGPoint centre = CGPointMake(CGRectGetMidX(area), CGRectGetMidY(area));
+-    if (!CGSizeEqualToSize(self.bounds.size, area.size)) self.bounds = (CGRect){CGPointZero, area.size};
+-    if (!CGPointEqualToPoint(self.center, centre)) self.center = centre;
 +    if (parent == self) return;
 +    [_touchControls useLowerScreen:AKLayoutGameView(self, parent) ofView:parent];
 +    UIView *hud = _touchControls.lowerScreenView ?: self;

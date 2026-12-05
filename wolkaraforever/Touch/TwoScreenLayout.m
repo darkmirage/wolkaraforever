@@ -50,8 +50,13 @@ CGRect AKLayoutGameView(UIView *game, UIView *container) {
     if (phone) AKWatchHinge(container);
     CGSize scene = container.bounds.size;
     if (!phone || scene.height <= scene.width) {
-        if (!CGAffineTransformIsIdentity(game.transform)) game.transform = CGAffineTransformIdentity;
-        if (!CGRectEqualToRect(game.frame, container.bounds)) game.frame = container.bounds;
+        // Only the two-screen scale is undone: a translation is the password keyboard's slide, which stays.
+        CGAffineTransform t = game.transform;
+        if (t.a != 1 || t.b != 0 || t.c != 0 || t.d != 1) game.transform = CGAffineTransformMakeTranslation(t.tx, t.ty);
+        CGRect area = container.bounds;
+        CGPoint centre = CGPointMake(CGRectGetMidX(area), CGRectGetMidY(area));
+        if (!CGSizeEqualToSize(game.bounds.size, area.size)) game.bounds = (CGRect){CGPointZero, area.size};
+        if (!CGPointEqualToPoint(game.center, centre)) game.center = centre;
         if (logged != 0) { logged = 0; AKLog(@"two screens: off, the game fills %.0fx%.0f", scene.width, scene.height); }
         return CGRectNull;
     }

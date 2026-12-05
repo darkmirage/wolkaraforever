@@ -1,0 +1,66 @@
+# WolkaraForever layer patch 0091 - a view layer detached by nil keeps its place for the next one
+#
+# Why: upstream's 0077 made a replaced view layer take the old one's place. Tolkara edc3628 does that
+# itself (NSView setLayer: replaces the old layer in its superlayer and moves the subviews' layers),
+# so 0077 was dropped when this fork moved to edc3628. One case is left: a layer set to nil and then
+# replaced. The platform re-adds the new layer at the top of its parent, so for a window's content
+# view it lands above everything the host added since (the toolbar and overlays). This remembers the
+# old layer's parent and index on a nil assignment and inserts the next layer there, then gives a
+# content view's layer the window's geometry and scale at once.
+#
+# Applies after: 0090-ipados-direct-tap.patch
+# Applies to: translation/AppKit/AppKit.m
+# Test: wolkaraforever/AppKit/tests/test_appkit_content_view.m (L4, L10)
+#
+diff --git a/translation/AppKit/AppKit.m b/translation/AppKit/AppKit.m
+index 7473c51..e37131d 100644
+--- a/translation/AppKit/AppKit.m
++++ b/translation/AppKit/AppKit.m
+@@ -33,6 +33,7 @@ NSApplication *NSApp;
+ 
+ @interface NSWindow (ContentLayer)
+ - (void)ak_contentLayerChanged;
++- (CALayer *)ak_hostLayer;
+ @end
+ 
+ #pragma mark - NSResponder
+@@ -105,7 +106,7 @@ static NSPoint mouseScreenLocation;
+ }
+ @end
+ 
+-@implementation NSView { NSMutableArray<NSView *> *_subviews; NSMutableArray<NSDictionary *> *_cursorRects; NSMutableArray<NSTrackingArea *> *_trackingAreas; __weak NSView *_superview; }
++@implementation NSView { NSMutableArray<NSView *> *_subviews; NSMutableArray<NSDictionary *> *_cursorRects; NSMutableArray<NSTrackingArea *> *_trackingAreas; __weak NSView *_superview; __weak CALayer *_detachedLayerParent; NSUInteger _detachedLayerIndex; }
+ + (void)ak_retireObservers:(NSView *)view {
+     if (!view) return;
+     [NSNotificationCenter.defaultCenter removeObserver:view];
+@@ -142,12 +143,21 @@ static NSPoint mouseScreenLocation;
+     CALayer *parent = old.superlayer;
+     if (parent && l) [parent replaceSublayer:old with:l];
+     else {
++        // A layer taken away by nil leaves its slot behind: the next layer goes back into it, below
++        // anything the host added above the game since (its controls and overlays).
++        if (!l && parent) { _detachedLayerParent = parent; _detachedLayerIndex = [parent.sublayers indexOfObjectIdenticalTo:old]; }
+         [old removeFromSuperlayer];
+-        if (l && !l.superlayer) {
++        CALayer *slot = _detachedLayerParent;
++        if (l && !l.superlayer && slot && _detachedLayerIndex != NSNotFound &&
++            (slot == _superview.layer || (_window.contentView == self && slot == [_window ak_hostLayer]))) {
++            [slot insertSublayer:l atIndex:(unsigned)MIN(_detachedLayerIndex, slot.sublayers.count)];
++            if (_window.contentView == self) [_window ak_hostBoundsChanged:slot.bounds];
++        } else if (l && !l.superlayer) {
+             if (_superview) [_superview ak_placeLayerOfSubview:self];
+             else if (_window.contentView == self) [_window ak_contentLayerChanged];
+         }
+     }
++    if (l) _detachedLayerParent = nil;
+     [CATransaction commit];
+     if (old) {
+         AKLog(@"view %@ layer replaced: %@ -> %@ (%@)", NSStringFromClass(self.class), NSStringFromClass(old.class),
+@@ -1731,6 +1741,7 @@ static void logLayer(CALayer *layer,unsigned depth) {
+     else if (v) v.frame = (NSRect){CGPointZero, _contentRect.size};
+ }
+ // The content view was given a layer after it had none.
++- (CALayer *)ak_hostLayer { return _host.layer; }
+ - (void)ak_contentLayerChanged { if (_host && _contentView.layer && !_contentView.layer.superlayer) [self ak_attach]; }
+ - (void)ak_attach {
+     [_host.layer addSublayer:_contentView.layer];

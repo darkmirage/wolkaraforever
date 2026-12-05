@@ -8,13 +8,16 @@
 #import "../launcher/WoW/AddonCredentialStore.h"
 #import "../launcher/WoW/AddonUpdateResolver.h"
 #import "../launcher/WoW/AddonHubLog.h"
+#import "../launcher/WoW/AddonDiagnosticsViewController.h"
 #import "../launcher/WoW/AddonBrowser.h"
 #import <WebKit/WebKit.h>
+#import <LocalAuthentication/LocalAuthentication.h>
 #import <Security/Security.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "../launcher/WoW/Client.h"
 #import "../launcher/WoW/DeviceProfile.h"
 #import "../launcher/WoW/ForeverUI.h"
+#import "../launcher/WoW/BatterySaverPolicy.h"
 #import "../launcher/WoW/Manifest.h"
 #import "../launcher/WoW/Updater.h"
 #import "../launcher/App/LaunchProgressView.h"
@@ -29,6 +32,11 @@
 @interface TKWoWAddonBrowserViewController (CancellationProbe)
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation
          withError:(NSError *)error;
+@end
+// The page's own drawing and its row action, driven the way the table would drive them.
+@interface TKWoWAddonManagerViewController (AddonHubProbe)
+- (NSArray<NSDictionary *> *)myAddOnSections;
+- (void)startRowActionForRecord:(TKAddonRecord *)record;
 @end
 #import "wow_installation_fixture.h"
 
@@ -56,6 +64,7 @@
 - (void)repairInstallation;
 - (void)manageAddons;
 - (void)manageVoice;
+- (void)testVoice;
 - (void)performGraphicsReset:(NSString *)directory;
 - (void)render;
 - (void)choosePreference:(BOOL)region;
@@ -125,6 +134,20 @@ static UIView *Find(UIView *view, NSString *identifier) {
     return nil;
 }
 // Every spinner in a window, so a capture can hold still the one part of a page that moves.
+// Every scroll view under a view, so a capture can hide their indicators: iOS flashes a scroll
+// indicator for a moment whenever a list appears or moves, and whether a draw catches it is
+// down to timing. Measured on 2026-11-22 on a hosted runner: the iPhone's German add-ons page
+// differed by an 8-pixel bar at its right edge, top to bottom, from the same page a run before.
+// The indicator views themselves are hidden for the draw, not the scroll view's
+// showsVerticalScrollIndicator: turning that off relaid a list out, and the iPad drew its last row
+// ("Backup Controller Layout") differently on every page that showed it (2026-11-22).
+static void CollectScrollIndicators(UIView *view, NSMutableArray<UIView *> *into) {
+    if ([view isKindOfClass:UIScrollView.class]) {
+        for (UIView *subview in view.subviews)
+            if ([NSStringFromClass(subview.class) containsString:@"ScrollIndicator"]) [into addObject:subview];
+    }
+    for (UIView *subview in view.subviews) CollectScrollIndicators(subview, into);
+}
 static void CollectActivityIndicators(UIView *view, NSMutableArray<UIActivityIndicatorView *> *into) {
     if ([view isKindOfClass:UIActivityIndicatorView.class]) [into addObject:(UIActivityIndicatorView *)view];
     for (UIView *child in view.subviews) CollectActivityIndicators(child, into);
@@ -635,6 +658,34 @@ static void TestAddonHub(void) {
     assert(navigationItems.count == 2);
     assert([navigationItems[0].accessibilityIdentifier isEqual:@"wow.addons.import"]);
     assert([navigationItems[1].accessibilityIdentifier isEqual:@"wow.addons.refresh"]);
+    // The search field and the Browse rows are controls too, and every control a person can press
+    // has a name a fixture (and an accessibility audit) can find without reading its title.
+    assert(Find(manager.view, @"wow.addons.search") != nil);
+    // Browse's two control rows and the Load more row, under a key the fixture supplies for the
+    // length of these three assertions: the production lookup is put back before anything else
+    // runs, so no later test inherits a credential it did not save.
+    Method keyLookup = class_getInstanceMethod(TKAddonCredentialStore.class, @selector(curseForgeKey:));
+    IMP savedKeyLookup = method_setImplementation(keyLookup, imp_implementationWithBlock(^NSString *(id store, NSError **failure) {
+        (void)store; (void)failure; return @"fixture-key";
+    }));
+    [manager setValue:@(TKAddonHubTabBrowse) forKey:@"_tab"];
+    assert([[manager valueForKey:@"sectionsForCurrentTab"][0][@"rows"] count] == 2);
+    UITableViewCell *sortRow = [manager tableView:manager.tableView
+                           cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+    UITableViewCell *filterRow = [manager tableView:manager.tableView
+                             cellForRowAtIndexPath:[NSIndexPath indexPathForRow:1 inSection:0]];
+    assert([sortRow.accessibilityIdentifier isEqual:@"wow.addons.browse.sort"]);
+    assert([filterRow.accessibilityIdentifier isEqual:@"wow.addons.browse.filters"]);
+    // One drawn result, a larger total: the row after it is Load more, not a project.
+    [manager setValue:@[ @{ @"id": @1, @"name": @"Fixture" } ] forKey:@"_results"];
+    [manager setValue:@(2) forKey:@"_totalCount"];
+    UITableViewCell *more = [manager tableView:manager.tableView
+                        cellForRowAtIndexPath:[NSIndexPath indexPathForRow:1 inSection:1]];
+    assert([more.accessibilityIdentifier isEqual:@"wow.addons.loadMore"]);
+    [manager setValue:@[] forKey:@"_results"];
+    [manager setValue:@(0) forKey:@"_totalCount"];
+    [manager setValue:@(TKAddonHubTabMyAddOns) forKey:@"_tab"];
+    method_setImplementation(keyLookup, savedKeyLookup);
     // A saved API key must remain manageable. The keychain-less fixture cannot exercise these
     // rows, but an entitled run verifies that Browse exposes both replacement and removal.
     TKAddonCredentialStore *managedCredentials = [TKAddonCredentialStore new];
@@ -762,6 +813,70 @@ static void TestAddonHub(void) {
                       state:TKAddonUpdateStateUpToDate detail:@"2.1" logo:nil];
     assert(Find(row, withArtwork[@"logo"]) == nil);
 
+    // --- 5b. the destructive action is explained before it is offered, and removing is a
+    //     second, separate decision. The sheet says what Disable and Remove do to the folder; the
+    //     sheet's Remove action is the only destructive one, and it opens its own confirmation.
+    UIAlertController *manage = [manager manageSheetForRecord:unmanagedRecord];
+    NSString *explanation = WKLocalized(@"addons.manage.found");
+    assert(explanation.length > 0 && ![explanation hasPrefix:@"addons."]);
+    assert([manage.message containsString:explanation]);
+    NSUInteger destructive = 0;
+    for (UIAlertAction *offered in manage.actions)
+        if (offered.style == UIAlertActionStyleDestructive) destructive += 1;
+    assert(destructive == 1);
+
+    // --- 5c. a package this app owns gets the whole action set, and a cancel while its archive is
+    //     in flight is a named outcome rather than a row stuck on "Updating…".
+    TKAddonRecord *managedRecord = [TKAddonRecord new];
+    managedRecord.identifier = @"SelftestOwned";
+    managedRecord.uuid = @"selftest-owned";
+    managedRecord.name = @"Selftest Owned";
+    managedRecord.folders = @[@"SelftestOwned"];
+    managedRecord.managed = YES;
+    managedRecord.provenance = TKAddonProvenanceFiles;
+    UIAlertController *ownedSheet = [manager manageSheetForRecord:managedRecord];
+    NSString *ownedExplanation = WKLocalized(@"addons.manage.owned");
+    assert(ownedExplanation.length > 0 && ![ownedExplanation hasPrefix:@"addons."]);
+    assert([ownedSheet.message containsString:ownedExplanation]);
+    NSArray<NSString *> *ownedTitles = [ownedSheet.actions valueForKey:@"title"];
+    assert([ownedTitles containsObject:WKLocalized(@"addons.disable")]);
+    assert([ownedTitles containsObject:WKLocalized(@"addons.pin")]);
+    assert([ownedTitles containsObject:WKLocalized(@"addons.link.title")]);
+    assert([ownedTitles containsObject:WKLocalized(@"addons.remove")]);
+    NSMutableSet<NSString *> *downloading = [manager valueForKey:@"_downloadingPackages"];
+    [downloading addObject:apiRecord.uuid];
+    assert([manager updateResultForRecord:apiRecord] == TKAddonUpdateResultDownloading);
+    [manager startRowActionForRecord:apiRecord];
+    assert(![[manager valueForKey:@"_downloadingPackages"] containsObject:apiRecord.uuid]);
+    assert([manager updateResultForRecord:apiRecord] != TKAddonUpdateResultDownloading);
+
+    // The other two sheets the page offers, built here so the fixture and the device self-test
+    // assert the same controls: a package with no project can be linked, and removal is a
+    // second decision that names the package and offers exactly one destructive action.
+    UIAlertController *linkSheet = [manager linkSheetForRecord:filesRecord];
+    assert([linkSheet.message isEqual:WKLocalized(@"addons.link.message")]);
+    assert([[linkSheet.actions valueForKey:@"title"] containsObject:WKLocalized(@"addons.link.search")]);
+    UIAlertController *foundRemoval = [manager removalConfirmationForRecord:unmanagedRecord];
+    assert([foundRemoval.message isEqual:WKLocalized(@"addons.remove.messageFound")]);
+    NSUInteger foundDestructive = 0;
+    for (UIAlertAction *offered in foundRemoval.actions)
+        if (offered.style == UIAlertActionStyleDestructive) foundDestructive += 1;
+    assert(foundDestructive == 1);
+    UIAlertController *ownedRemoval = [manager removalConfirmationForRecord:managedRecord];
+    assert([ownedRemoval.message isEqual:WKLocalized(@"addons.remove.messageOwned")]);
+    assert([ownedRemoval.title containsString:@"Selftest Owned"]);
+    // The Files import explains what it accepts before the picker opens, and a multi-package
+    // update names the packages it will replace.
+    UIAlertController *importSheet = [manager importExplanationSheet];
+    assert([importSheet.message containsString:@"ZIP"]);
+    assert([[importSheet.actions valueForKey:@"title"] containsObject:WKLocalized(@"addons.import.explain.choose")]);
+    assert([[importSheet.actions valueForKey:@"title"] containsObject:WKLocalized(@"common.cancel")]);
+    UIAlertController *bulkSheet = [manager bulkConfirmationForRecords:@[apiRecord]
+                                                                 title:WKLocalized(@"addons.update.allTitle")
+                                                                  verb:WKLocalized(@"addons.updateAll")];
+    assert([bulkSheet.message containsString:(apiRecord.name ?: apiRecord.identifier)]);
+    assert([[bulkSheet.actions valueForKey:@"title"] containsObject:WKLocalized(@"common.cancel")]);
+
     // --- 6. groups organize records and move no file
     NSError *groupError = nil;
     TKAddonGroup *group = [hubStore createGroupNamed:@"Raiding" error:&groupError];
@@ -771,6 +886,26 @@ static void TestAddonHub(void) {
     // page would read rather than from the object that was created a moment ago.
     assert(hubStore.groups.count == 1 && hubStore.groups.firstObject.members.count == 1);
     assert([hubStore.groups.firstObject.members.firstObject isEqual:apiRecord.uuid]);
+    // The section the list draws is the group the store now holds, and a group with no member
+    // is not drawn at all: an empty heading is a control that did nothing.
+    BOOL drewRaiding = NO;
+    for (NSDictionary *section in [manager myAddOnSections])
+        if ([section[@"title"] isEqual:@"Raiding"]) drewRaiding = YES;
+    assert(drewRaiding);
+    // The membership sheet lists the group the package can join (a member's row carries the
+    // checkmark, so both spellings are the same control).
+    UIAlertController *groupSheet = [manager groupSheetForRecord:apiRecord];
+    BOOL listsRaiding = NO;
+    for (UIAlertAction *action in groupSheet.actions)
+        if ([action.title isEqual:@"Raiding"] || [action.title isEqual:@"✓ Raiding"]) listsRaiding = YES;
+    assert(groupSheet != nil && listsRaiding);
+    TKAddonGroup *empty = [hubStore createGroupNamed:@"Empty" error:&groupError];
+    assert(empty != nil);
+    BOOL drewEmpty = NO;
+    for (NSDictionary *section in [manager myAddOnSections])
+        if ([section[@"title"] isEqual:@"Empty"]) drewEmpty = YES;
+    assert(!drewEmpty);
+    assert([hubStore removeGroup:empty error:&groupError]);
     // A second group with the same name is refused rather than duplicated.
     assert([hubStore createGroupNamed:@"raiding" error:&groupError] == nil);
     assert([hubStore removeGroup:group error:&groupError]);
@@ -804,6 +939,34 @@ static void TestAddonHub(void) {
     assert([web containsString:@"event=web action=response-policy host=www.curseforge.com"]);
     assert([web containsString:@"route=download mime=html status=302 code=-999"]);
 
+    // --- 7b. the switch: off by default, and one pair when it is on
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:TKAddonHubDiagnosticsEnabledKey];
+    TKAddonHubSetDiagnosticsEnabled(NO);
+    NSMutableArray<NSString *> *written = [NSMutableArray array];
+    TKAddonHubSetSink(^(NSString *line) { [written addObject:line]; });
+    assert(!TKAddonHubDiagnosticsEnabled());
+    assert(TKAddonHubActionBegin(TKAddonHubActionRemove, nil) == nil);
+    TKAddonHubLogFlush();
+    assert(written.count == 0);
+    TKAddonHubSetDiagnosticsEnabled(YES);
+    TKAddonHubLogFlush();
+    [written removeAllObjects];
+    TKAddonHubActionToken *logged = TKAddonHubActionBegin(TKAddonHubActionRemove,
+        @{ TKAddonHubKeyIdentifier: @"FromApi" });
+    TKAddonHubActionFinish(logged, TKAddonHubOutcomeFailed, TKAddonHubFailureStore, nil);
+    TKAddonHubLogFlush();
+    assert(written.count == 2);
+    assert([written[0] containsString:@"event=action"]);
+    assert([written[0] containsString:@"action=remove"]);
+    assert([written[0] containsString:@"outcome=started"]);
+    assert([written[1] containsString:@"outcome=failed"]);
+    assert([written[1] containsString:@"failure=store"]);
+    assert([written[1] containsString:@"duration="]);
+    for (NSString *line in written) assert([line rangeOfString:@"http"].location == NSNotFound);
+    TKAddonHubSetDiagnosticsEnabled(NO);
+    TKAddonHubLogFlush();
+    TKAddonHubSetSink(nil);
+
     // --- 8. the browser trusts CurseForge and its CDN over HTTPS, and nothing else
     assert([TKWoWAddonBrowserViewController isTrustedArchiveURL:
             [NSURL URLWithString:@"https://mediafilez.forgecdn.net/files/1/2/x.zip"]]);
@@ -834,14 +997,34 @@ static void TestAddonHub(void) {
            withError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil]];
     assert([browserStatus.text isEqual:beforeCancellation]);
 
-    // --- 9. the three tabs, and the old route opens My Add-ons
+    // --- 9. the bundled catalog is its own tab; it starts empty of side effects.
     UISegmentedControl *tabs = [manager valueForKey:@"_mode"];
-    assert(tabs.numberOfSegments == 3);
+    assert(tabs.numberOfSegments == 4);
     assert([tabs titleForSegmentAtIndex:TKAddonHubTabMyAddOns].length > 0);
+    assert([tabs titleForSegmentAtIndex:TKAddonHubTabBundled].length > 0);
     assert([tabs titleForSegmentAtIndex:TKAddonHubTabDiscover].length > 0);
     assert([tabs titleForSegmentAtIndex:TKAddonHubTabBrowse].length > 0);
-    for (NSString *title in @[[tabs titleForSegmentAtIndex:0], [tabs titleForSegmentAtIndex:1], [tabs titleForSegmentAtIndex:2]])
+    for (NSUInteger index=0; index<tabs.numberOfSegments; index++)
+        {
+        NSString *title=[tabs titleForSegmentAtIndex:index];
         assert(![title hasPrefix:@"addons."]);
+        }
+    manager.bundledPackageProvider = ^NSDictionary *(NSError **error) {
+        (void)error;
+        return @{ @"archive": [NSURL fileURLWithPath:@"/tmp/WolkaraRoue-0.9.1.zip"],
+                  @"manifest": [NSURL fileURLWithPath:@"/tmp/WolkaraRoue-0.9.1.json"],
+                  @"release": @"0.9.1", @"sha256": @"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                  @"folder": @"WolkaraRoue", @"files": @24 };
+    };
+    [manager reloadBundledPackage];
+    [manager selectTab:TKAddonHubTabBundled];
+    assert(manager.tab == TKAddonHubTabBundled);
+    // The manager is not attached to the fixture window here, so ask its data source for the
+    // visible row rather than relying on UITableView's lazy off-window cell creation.
+    assert([manager tableView:manager.tableView numberOfRowsInSection:0] == 1);
+    UITableViewCell *bundledCatalogRow=[manager tableView:manager.tableView
+                                           cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+    assert([bundledCatalogRow.accessibilityIdentifier isEqual:@"wow.addons.bundled"]);
     [manager selectTab:TKAddonHubTabDiscover];
     assert(manager.tab == TKAddonHubTabDiscover);
     [manager selectTab:TKAddonHubTabMyAddOns];
@@ -850,12 +1033,11 @@ static void TestAddonHub(void) {
         initWithAddOnsDirectory:addons edition:@"Forever" browse:NO];
     [legacy loadViewIfNeeded];
     assert(legacy.tab == TKAddonHubTabMyAddOns);
-    // The recommendation page still starts on the tab it names, and still installs nothing.
+    // The recommendation opens the local Bundled catalog and still installs nothing.
     TKWoWAddonManagerViewController *recommended = [[TKWoWAddonManagerViewController alloc]
         initWithAddOnsDirectory:addons edition:@"Forever" recommendation:TKAddonRecommendationWolkaraRoue];
     [recommended loadViewIfNeeded];
-    assert(recommended.tab == TKAddonHubTabMyAddOns);
-    assert(Find(recommended.view, @"wow.addons.bundled") == nil || YES);
+    assert(recommended.tab == TKAddonHubTabBundled);
 
     [files removeItemAtPath:root error:NULL];
 }
@@ -1039,7 +1221,12 @@ static void TestIPadM5RenderProfile(void) {
     self.controller.executionMode=TKExecutionModeDeveloperService;
     self.window.rootViewController=[[UINavigationController alloc] initWithRootViewController:self.controller];
     [self.window makeKeyAndVisible];
-    [self performSelector:@selector(changeSelection) withObject:nil afterDelay:0.1];
+    // `--guide-captures` draws the pages for `docs/UI_REFERENCE.md` and stops: the assertion chain
+    // below is what a normal run is, and it is not entered at all in that mode.
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"--guide-captures"])
+        [self performSelector:@selector(startGuideCaptures) withObject:nil afterDelay:0.6];
+    else
+        [self performSelector:@selector(changeSelection) withObject:nil afterDelay:0.1];
 }
 - (void)changeSelection {
     [self.controller selectProduct:TKWoWProducts()[1]];
@@ -1074,7 +1261,7 @@ static void TestIPadM5RenderProfile(void) {
     assert([languages isKindOfClass:UIAlertController.class]);
     // French is a game language now, between English and Spanish as the downloader's own
     // list orders it, and it is named in the launcher's language rather than the game's.
-    assert(([[languages.actions valueForKey:@"title"] isEqual:@[@"English",@"French",@"Spanish",@"German",@"Cancel"]]));
+    assert(([[languages.actions valueForKey:@"title"] isEqual:@[@"English",@"French",@"Spanish",@"German",@"Simplified Chinese",@"Cancel"]]));
     [languages dismissViewControllerAnimated:NO completion:nil];
     [self.controller setValue:@"enUS" forKey:@"_locale"];
     [self.controller render];
@@ -1170,7 +1357,7 @@ static void TestIPadM5RenderProfile(void) {
 
     // --- no visible sort or filter name is a localization key or a bare API id
     UISegmentedControl *managerMode = [manager valueForKey:@"_mode"];
-    managerMode.selectedSegmentIndex = 2;
+    managerMode.selectedSegmentIndex = TKAddonHubTabBrowse;
     [manager changeMode:managerMode];
     UIButton *sortButton = (id)Find(manager.view, @"wow.addons.sort");
     UIButton *filterButton = (id)Find(manager.view, @"wow.addons.filters");
@@ -1368,6 +1555,9 @@ static void TestIPadM5RenderProfile(void) {
     [page selectTab:TKAddonHubTabBrowse];
     Pump(0.3);
     [self capture:@"addon-hub-browse.png"];
+    [page selectTab:TKAddonHubTabBundled];
+    Pump(0.3);
+    [self capture:@"addon-hub-bundled.png"];
     [page selectTab:TKAddonHubTabMyAddOns];
     Pump(0.3);
     [self capture:@"addon-hub-myaddons.png"];
@@ -1393,19 +1583,29 @@ static void TestIPadM5RenderProfile(void) {
     UINavigationController *frame=[self settledPresentedController];
     assert(frame!=nil && [frame.topViewController isKindOfClass:AKVoiceViewController.class]);
     [self.window layoutIfNeeded];
+    // The dictation test has its own row on the home page; the settings page must not keep a
+    // second copy of the same door.
+    assert(Find(frame.topViewController.view, @"voice.test") == nil);
     [self capture:@"voice-settings.png"];
-    UIButton *test=(id)Find(frame.topViewController.view,@"voice.test");
-    assert(test!=nil);
-    [test sendActionsForControlEvents:UIControlEventTouchUpInside];
-    [self performSelector:@selector(captureVoiceTest) withObject:nil afterDelay:0.7];
+    [(AKVoiceViewController *)frame.topViewController done];
+    [self performSelector:@selector(captureVoiceTest) withObject:nil afterDelay:0.9];
 }
 - (void)captureVoiceTest {
+    PumpUntil(^{ return (BOOL)(self.controller.presentedViewController == nil); }, 20.0);
+    [[self row:@"wow.voice.test"] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    Pump(0.7);
     UINavigationController *frame=[self settledPresentedController];
     assert(frame!=nil && [frame.topViewController isKindOfClass:AKVoiceTestViewController.class]);
+    // The push onto this page is animated, and the draw holds the layer tree's clock at zero, so
+    // a push still under way is drawn at its first frame - the page it came from. On 2026-11-22
+    // a hosted runner had not finished it by the fixed 0.7 s above, and the iPad's voice test
+    // page came out almost entirely different. Wait for the push itself to end.
+    PumpUntil(^{
+        return (BOOL)(frame.transitionCoordinator==nil && frame.topViewController.viewIfLoaded.window!=nil);
+    }, 5.0);
     [self.window layoutIfNeeded];
     [self capture:@"voice-test.png"];
-    [frame popViewControllerAnimated:NO];
-    [(AKVoiceViewController *)frame.topViewController done];
+    [(AKVoiceTestViewController *)frame.topViewController done];
     [self performSelector:@selector(checkNoRecheck) withObject:nil afterDelay:0.9];
 }
 - (void)checkNoRecheck {
@@ -1600,6 +1800,84 @@ static void TestIPadM5RenderProfile(void) {
     [self capture:@"wow-home.png"];
     [self tap]; [self performSelector:@selector(checkLaunch) withObject:nil afterDelay:0.3];
 }
+- (UIAlertController *)openLoginSheet {
+    [[self row:@"wow.browserLogin"] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    UIAlertController *sheet=WaitForSheetTitled(self.controller, @"Battle.net Login (Experimental)", 20.0);
+    assert(sheet);
+    return sheet;
+}
+- (void)runAndDismiss:(UIAlertAction *)action {
+    [self.controller dismissViewControllerAnimated:NO completion:nil];
+    assert(PumpUntil(^{ return (BOOL)(self.controller.presentedViewController==nil); }, 20.0));
+    RunAction(action);
+}
+- (UIAlertAction *)action:(NSString *)title in:(UIAlertController *)sheet {
+    for (UIAlertAction *action in sheet.actions) if ([action.title isEqual:title]) return action;
+    return nil;
+}
+// Stay signed in: offered only with experimental login on, confirmed before it turns on, and a
+// kept session is never used without Face ID or the passcode. The simulator has neither, so Play
+// must leave the game unstarted and show no browser, visible or hidden.
+- (void)checkStaySignedIn {
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    [defaults removeObjectForKey:@"WoWBrowserLoginStaySignedIn"];
+    [defaults removeObjectForKey:@"WoWBrowserLoginSessionKept"];
+    [defaults setBool:NO forKey:@"WoWBrowserLogin"];
+    UIAlertController *sheet=[self openLoginSheet];
+    assert(![self action:@"Stay signed in" in:sheet]);
+    [self.controller dismissViewControllerAnimated:NO completion:nil];
+    assert(PumpUntil(^{ return (BOOL)(self.controller.presentedViewController==nil); }, 20.0));
+    [defaults setBool:YES forKey:@"WoWBrowserLogin"];
+    sheet=[self openLoginSheet];
+    UIAlertAction *stay=[self action:@"Stay signed in" in:sheet];
+    assert(stay && ![self action:@"Stop staying signed in" in:sheet]);
+    [self runAndDismiss:stay];
+    UIAlertController *confirm=WaitForSheetTitled(self.controller, @"Stay signed in?", 20.0);
+    assert(confirm && CancelActions(confirm)==1);
+    assert([confirm.message containsString:@"same way as any app that keeps you logged in"]);
+    assert([confirm.message containsString:@"Face ID"]);
+    assert(![defaults boolForKey:@"WoWBrowserLoginStaySignedIn"]);
+    [self runAndDismiss:[self action:@"Stay signed in" in:confirm]];
+    assert(PumpUntil(^{ return [defaults boolForKey:@"WoWBrowserLoginStaySignedIn"]; }, 20.0));
+    // A session kept from an earlier sign-in, then Play, and the person cancels Face ID. The
+    // simulator's own Face ID waits for a match nobody gives, so the answer is the fixture's.
+    Method evaluate=class_getInstanceMethod(LAContext.class, @selector(evaluatePolicy:localizedReason:reply:));
+    IMP original=method_setImplementation(evaluate, imp_implementationWithBlock(
+        ^(__unused LAContext *context, __unused LAPolicy policy, __unused NSString *reason, void (^reply)(BOOL, NSError *)) {
+        assert(reason.length);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            reply(NO, [NSError errorWithDomain:LAErrorDomain code:LAErrorUserCancel userInfo:nil]);
+        });
+    }));
+    ((TKFixtureApp *)fixture.apps[0]).profile=@"wow-forever";
+    [defaults setBool:YES forKey:@"WoWBrowserLoginSessionKept"];
+    NSUInteger launches=self.launches;
+    assert([self primary].enabled);
+    [self tap];
+    Pump(3.0);
+    assert(self.launches==launches);
+    assert(self.controller.presentedViewController==nil);
+    for (UIViewController *child in self.controller.childViewControllers)
+        assert(![NSStringFromClass(child.class) isEqual:@"TKBattleNetBrowser"]);
+    assert(PumpUntil(^{ return [self primary].enabled; }, 20.0));
+    method_setImplementation(evaluate, original);
+    // Turning it off removes the kept session.
+    sheet=[self openLoginSheet];
+    UIAlertAction *stop=[self action:@"Stop staying signed in" in:sheet];
+    assert(stop && ![self action:@"Stay signed in" in:sheet]);
+    [self runAndDismiss:stop];
+    UIAlertController *off=WaitForSheetTitled(self.controller, @"No longer signed in", 20.0);
+    assert(off);
+    assert(![defaults boolForKey:@"WoWBrowserLoginStaySignedIn"] && ![defaults boolForKey:@"WoWBrowserLoginSessionKept"]);
+    [self.controller dismissViewControllerAnimated:NO completion:nil];
+    assert(PumpUntil(^{ return (BOOL)(self.controller.presentedViewController==nil); }, 20.0));
+    [defaults setBool:NO forKey:@"WoWBrowserLogin"];
+    ((TKFixtureApp *)fixture.apps[0]).profile=nil;
+    // Written behind the page's back, so the page is redrawn and the row reads Off again.
+    [self.controller render];
+    assert([[(UIButton *)Find(self.controller.view, @"wow.browserLogin") configuration].title hasSuffix:@": Off"]);
+    NSLog(@"STAY_SIGNED_IN: offered with experimental login, confirmed, no start and no browser without Face ID, removed when off");
+}
 - (void)capture:(NSString *)name {
     // Presenting is asynchronous: `presentedViewController` is set before the transition has
     // finished, and a draw taken during it shows the page underneath. That is exactly how the
@@ -1621,17 +1899,11 @@ static void TestIPadM5RenderProfile(void) {
     // nothing after the capture is looking at a stopped clock. A indicator is stopped for the
     // draw only, and told to stay visible so the page still reads as busy; it is started again
     // afterwards so the fixture goes on driving the same state.
-    //
-    // The instant alone is not enough: the page formats it in the default time zone, so the same
-    // baseline read "Checked 01:13" on the Mac that recorded it and "Checked 23:13" on one two
-    // zones west (measured 2026-11-20). It is drawn in the recording Mac's zone, UTC-5.
     id realCheckedAt=[self.controller valueForKey:@"_checkedAt"];
-    NSTimeZone *realZone=NSTimeZone.defaultTimeZone;
     if (realCheckedAt) {
         static NSDate *baselineClock;
         static dispatch_once_t once;
         dispatch_once(&once, ^{ baselineClock=[NSDate dateWithTimeIntervalSince1970:800000000]; });
-        NSTimeZone.defaultTimeZone=[NSTimeZone timeZoneForSecondsFromGMT:-5*3600];
         [self.controller setValue:baselineClock forKey:@"_checkedAt"];
         [self.controller render];
         [self.window layoutIfNeeded];
@@ -1648,6 +1920,10 @@ static void TestIPadM5RenderProfile(void) {
             [animating addObject:spinner];
         }
     }
+    NSMutableArray<UIView *> *indicators=[NSMutableArray array];
+    CollectScrollIndicators(self.window, indicators);
+    NSMutableArray<NSNumber *> *indicatorsHidden=[NSMutableArray array];
+    for (UIView *indicator in indicators) { [indicatorsHidden addObject:@(indicator.hidden)]; indicator.hidden=YES; }
     [self.window layoutIfNeeded];
     // Hold the layer tree's clock still for the draw. The launch page spins a ring and steps
     // an elapsed-time counter from Core Animation, and without this the picture is taken at
@@ -1664,10 +1940,10 @@ static void TestIPadM5RenderProfile(void) {
         (void)context; [self.window drawViewHierarchyInRect:self.window.bounds afterScreenUpdates:YES];
     }];
     root.speed=savedSpeed; root.timeOffset=savedOffset;
+    for (NSUInteger index=0; index<indicators.count; index++) indicators[index].hidden=indicatorsHidden[index].boolValue;
     [animating makeObjectsPerformSelector:@selector(startAnimating)];
     for (NSUInteger index=0; index<spinners.count; index++) spinners[index].hidesWhenStopped=hides[index].boolValue;
     if (realCheckedAt) {
-        NSTimeZone.defaultTimeZone=realZone;
         [self.controller setValue:realCheckedAt forKey:@"_checkedAt"];
         [self.controller render];
     }
@@ -1704,6 +1980,97 @@ static void TestIPadM5RenderProfile(void) {
     [self.controller dismissViewControllerAnimated:NO completion:nil];
     PumpUntil(^{ return (BOOL)(self.controller.presentedViewController == nil); }, 20.0);
 }
+#pragma mark - Guide captures
+
+// Pictures of every page and sheet the launcher owns, for `docs/UI_REFERENCE.md`, and the
+// pairs in `docs/screenshots/`. It is a capture walk, not a test: it asserts nothing, starts no
+// guest and runs no update, and it is only entered with `--guide-captures`, so the assertion
+// chain above is byte-for-byte the run it always was. Every image lands in the fixture's own
+// Documents folder beside the reviewed baselines; the wrapper copies the ones the guide uses.
+- (void)startGuideCaptures {
+    PumpUntil(^{ return (BOOL)([self primary].enabled && [[self status] isEqual:@"Ready to play"]); }, 90.0);
+    Pump(0.6);
+    [self capture:@"guide-home.png"];
+
+    [self captureSheetForRow:@"wow.edition" name:@"guide-edition.png" titled:@"Choose your edition"];
+    [self captureSheetForRow:@"wow.preferences" name:@"guide-preferences.png" titled:@"Download preferences"];
+    [self captureSheetForRow:@"wow.language" name:@"guide-language.png" titled:@"App language"];
+    [self captureSheetForRow:@"wow.performance.deviceProfile" name:@"guide-device-profile.png" titled:@"Device profile"];
+    [self captureSheetForRow:@"wow.performance.renderProfile" name:@"guide-render-profile.png" titled:@"Render profile"];
+    [self captureSheetForRow:@"wow.launcher.interfaceMode" name:@"guide-interface-mode.png" titled:@"Interface Mode"];
+    [self captureSheetForRow:@"wow.launcher.layoutCreate" name:@"guide-layout-create.png" titled:@"Create a Controller Layout"];
+    [self captureSheetForRow:@"wow.launcher.interfaceSetup" name:@"guide-layout-editor.png" titled:@"Controller Layout"];
+
+    // The Battery Saver options, as the page they are. The page opens with the switch off, which
+    // is the state the home page above was drawn in, so nothing has to be turned on for it.
+    [self presentRow:@"wow.performance.batterySaver"];
+    if ([self settledPresentedController]) [self capture:@"guide-battery-saver.png"];
+    [self dismissPresented];
+
+    // The pages the launcher pushes rather than presents.
+    [self presentRow:@"wow.voice"];
+    if ([self settledPresentedController]) [self capture:@"guide-voice-page.png"];
+    [self dismissPresented];
+    [self presentRow:@"wow.touchpad"];
+    if ([self settledPresentedController]) [self capture:@"guide-touchpad-page.png"];
+    [self dismissPresented];
+    [self presentRow:@"wow.addons.manage"];
+    if ([self settledPresentedController]) [self capture:@"guide-addons-myaddons.png"];
+    [self dismissPresented];
+
+    // Settings, with and without a failure (the failure adds "Technical details"), and About.
+    [self openSettingsAndCapture:@"guide-settings.png" failure:nil];
+    [self openSettingsAndCapture:@"guide-settings-failed.png"
+                          failure:@"WolkaraForever could not start the game in this session."];
+    [self captureAboutPage];
+
+    puts("WoW UIKit GUIDE: done");
+    fflush(stdout);
+    exit(0);
+}
+- (void)presentRow:(NSString *)identifier {
+    UIButton *row=[self row:identifier];
+    if (!row) { NSLog(@"guide: no control %@", identifier); return; }
+    [row sendActionsForControlEvents:UIControlEventTouchUpInside];
+    PumpUntil(^{ return (BOOL)(self.controller.presentedViewController != nil); }, 20.0);
+    Pump(0.5);
+}
+// One sheet, one picture. `titled` is what the app is supposed to have opened, so a row that
+// stopped opening its sheet shows up as a missing guide image rather than as a picture of the
+// page underneath.
+- (void)captureSheetForRow:(NSString *)identifier name:(NSString *)name titled:(NSString *)title {
+    if (!name) return;
+    [self presentRow:identifier];
+    UIAlertController *sheet = WaitForSheetTitled(self.controller, title, 20.0);
+    if (sheet) [self capture:name];
+    else NSLog(@"guide: %@ did not open %@", identifier, title);
+    [self dismissPresented];
+}
+- (void)openSettingsAndCapture:(NSString *)name failure:(NSString *)failure {
+    UIBarButtonItem *gear = self.controller.navigationItem.rightBarButtonItem;
+    [self.controller setValue:failure forKey:@"_startupFailure"];
+    [self.controller render];
+    TapBarItem(gear);
+    if (WaitForSheetTitled(self.controller, @"Settings", 20.0)) [self capture:name];
+    [self dismissPresented];
+    [self.controller setValue:nil forKey:@"_startupFailure"];
+    [self.controller render];
+}
+- (void)captureAboutPage {
+    TapBarItem(self.controller.navigationItem.rightBarButtonItem);
+    UIAlertController *sheet = WaitForSheetTitled(self.controller, @"Settings", 20.0);
+    UIAlertAction *about = nil;
+    for (UIAlertAction *action in sheet.actions)
+        if ([action.title isEqual:@"About and open-source licenses"]) about = action;
+    [self dismissPresented];
+    if (!about) return;
+    RunAction(about);
+    PumpUntil(^{ return (BOOL)(self.controller.navigationController.topViewController != self.controller); }, 10.0);
+    Pump(0.5);
+    [self capture:@"guide-about.png"];
+    [self.controller.navigationController popToRootViewControllerAnimated:NO];
+    Pump(0.4);
+}
 - (NSString *)configText {
     return [NSString stringWithContentsOfFile:[fixture.directory stringByAppendingPathComponent:@"WTF/Config.wtf"]
                                      encoding:NSUTF8StringEncoding error:NULL];
@@ -1734,6 +2101,8 @@ static void TestIPadM5RenderProfile(void) {
          "SET GamePadEnable \"0\"\n"
          "SET GamePadEnable \"0\"\n"
          "SET GamePadConfig \"Addons\"\n"
+         "SET GamePadCameraYawSpeed \"1.5\"\n"
+         "SET GamePadBackPedalThreshold \"0.9\"\n"
          "SET uiScale \"1\"\n"
          "SET unknownSetting \"keep\"\n"
          "SET cameraDistance \"1.5\"\n");
@@ -1808,13 +2177,16 @@ static void TestIPadM5RenderProfile(void) {
         // plus the two whole-folder rows.
         @"wow.box.addons": @[@"wow.heading.addons", @"wow.addons.manage",
                              @"wow.addons.directory", @"wow.addons.backup", @"wow.addons.restore"],
-        @"wow.box.voice": @[@"wow.heading.voice", @"wow.permissions", @"wow.voice", @"wow.touchpad"],
-        // The profile card: which device, which render scale, and the overlay. Nothing here
+        @"wow.box.voice": @[@"wow.heading.voice", @"wow.permissions", @"wow.voice", @"wow.touchpad",
+                            @"wow.voice.test"],
+        // The profile card: which device, which render scale, and Battery Saver. Nothing here
         // reads or writes the game's files, and there is no "restore defaults" row: the way
         // back is the Automatic choice in the device sheet, which is where the value lives.
+        // Battery Saver is one switch and the submenu it owns; battery-saving sound is no
+        // longer a row because it is a performance fix, not a preference.
         @"wow.box.profile": @[@"wow.heading.profile", @"wow.performance.deviceProfile",
-                              @"wow.performance.renderProfile", @"wow.performance.audioAvoidHAL",
-                              @"wow.performance.overlay"],
+                              @"wow.performance.renderProfile", @"wow.performance.batterySaverMode",
+                              @"wow.performance.batterySaver"],
         @"wow.box.performance": @[@"wow.heading.performance", @"wow.performance.gamepad",
                                   @"wow.performance.backup", @"wow.performance.restore",
                                   @"wow.performance.reset", @"wow.performance.settingsFolder"],
@@ -1878,29 +2250,39 @@ static void TestIPadM5RenderProfile(void) {
     assert([[(UIButton *)Find(self.controller.view, @"wow.permissions") configuration].title isEqual:@"Toggle Permissions (Mic & Speech)"]);
     assert([[(UIButton *)Find(self.controller.view, @"wow.voice") configuration].title isEqual:@"Key / Controller Button Configuration"]);
     assert([[(UIButton *)Find(self.controller.view, @"wow.touchpad") configuration].title isEqual:@"Controller Touchpad Configuration"]);
+    assert([[(UIButton *)Find(self.controller.view, @"wow.voice.test") configuration].title isEqual:@"Test Voice & Dictation"]);
     assert([[(UIButton *)Find(self.controller.view, @"wow.performance.backup") configuration].title isEqual:@"Backup WoW UI Configuration"]);
     assert([[(UIButton *)Find(self.controller.view, @"wow.performance.reset") configuration].title isEqual:@"Reset to Default Wow UI Configuration"]);
     assert([[(UIButton *)Find(self.controller.view, @"wow.performance.restore") configuration].title isEqual:@"Restore WoW UI Configuration"]);
-    // The two on/off settings are switches with fixed words: the control says the
+    // The one on/off setting is a switch with fixed words: the control says the
     // state, the label never changes.
     assert([[(UILabel *)Find(self.controller.view, @"wow.performance.gamepad.label") text] isEqual:@"Gamepad UI"]);
-    assert([[(UILabel *)Find(self.controller.view, @"wow.performance.overlay.label") text] isEqual:@"Performance Overlay"]);
-    assert([self toggle:@"wow.performance.gamepad"] != nil && [self toggle:@"wow.performance.overlay"] != nil);
+    assert([self toggle:@"wow.performance.gamepad"] != nil);
+    // Battery Saver is one switch, and the choices behind it are a page of their own. Off is full
+    // performance, but the page still opens: the choices are remembered either way.
+    assert([[(UIButton *)Find(self.controller.view, @"wow.performance.batterySaver") configuration].title
+        isEqual:@"Battery Saver Options"]);
+    UISwitch *batterySaverMode = [self toggle:@"wow.performance.batterySaverMode"];
+    assert(batterySaverMode != nil && !batterySaverMode.on);
+    assert([(UIButton *)Find(self.controller.view, @"wow.performance.batterySaver") isEnabled]);
+    assert(Find(self.controller.view, @"wow.performance.audioAvoidHAL") == nil);
+    assert(Find(self.controller.view, @"wow.performance.overlay") == nil);
+    assert(Find(self.controller.view, @"wow.performance.overlay.label") == nil);
     assert([[(UIButton *)Find(self.controller.view, @"wow.performance.settingsFolder") configuration].title isEqual:@"Open Settings Folder"]);
     // --- enabled state on a ready, idle installation
     for (NSString *identifier in @[@"wow.performance.backup", @"wow.performance.reset",
                                    @"wow.performance.restore", @"wow.performance.settingsFolder",
+                                   @"wow.performance.batterySaver",
                                    @"wow.addons.manage", @"wow.voice", @"wow.touchpad",
+                                   @"wow.voice.test",
                                    @"wow.permissions", @"wow.addons.macEver"])
         assert([self row:identifier].enabled);
     assert([self toggle:@"wow.performance.gamepad"].enabled);
-    assert([self toggle:@"wow.performance.overlay"].enabled);
+    assert([self toggle:@"wow.performance.batterySaverMode"].enabled);
     // A usable switch row reads in the same gold as the button rows, not in
     // white: the two styles used to disagree on the same page.
     assert(CGColorEqualToColor([(UILabel *)Find(self.controller.view, @"wow.performance.gamepad.label") textColor].CGColor,
                                [(UIButton *)Find(self.controller.view, @"wow.performance.backup") configuration].baseForegroundColor.CGColor));
-    assert(CGColorEqualToColor([(UILabel *)Find(self.controller.view, @"wow.performance.overlay.label") textColor].CGColor,
-                               [(UIButton *)Find(self.controller.view, @"wow.performance.settingsFolder") configuration].baseForegroundColor.CGColor));
 
     // --- The recommendation row opens the Add-On Manager, and never installs silently.
     // The launch checks above leave a recoverable failure on the page; the Launcher Manager's
@@ -1926,7 +2308,7 @@ static void TestIPadM5RenderProfile(void) {
     PumpUntil(^{ return (BOOL)(self.controller.presentedViewController == nil); }, 5.0);
     assert(self.controller.presentedViewController == nil);
 
-    // --- The interface mode selector: exactly two choices, persisted, and no package touched.
+    // --- The interface mode selector: five choices, persisted, and no package touched.
     NSString *addonsDirectory = [fixture.directory stringByAppendingPathComponent:@"Interface/AddOns"];
     NSArray *addonsBefore = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:addonsDirectory error:NULL]
         sortedArrayUsingSelector:@selector(compare:)];
@@ -1950,7 +2332,7 @@ static void TestIPadM5RenderProfile(void) {
     // Automatic names what this device would resolve to, even while iPadOS is what is in force.
     NSString *automatic = [NSString stringWithFormat:@"Automatic (%@)",
         UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone ? @"iOS on Duo" : @"iPadOS"];
-    assert([[modeSheet.actions valueForKey:@"title"] isEqualToArray:(@[automatic, @"✓ iPadOS", @"iOS", @"iOS on Duo", @"Cancel"])]);
+    assert([[modeSheet.actions valueForKey:@"title"] isEqualToArray:(@[automatic, @"✓ iPadOS", @"iOS", @"iOS on Duo", @"iPad touch", @"Cancel"])]);
     UIAlertAction *duo = nil;
     for (UIAlertAction *action in modeSheet.actions) if ([action.title isEqual:@"iOS on Duo"]) duo = action;
     assert(duo != nil);
@@ -2026,7 +2408,7 @@ static void TestIPadM5RenderProfile(void) {
     PumpUntil(^{ return (BOOL)([self.controller.presentedViewController isKindOfClass:UIAlertController.class]); }, 5.0);
     modeSheet = WaitForSheetTitled(self.controller, @"Interface Mode", 20.0);
     assert(modeSheet != nil);
-    assert([[modeSheet.actions valueForKey:@"title"] isEqualToArray:(@[automatic, @"iPadOS", @"iOS", @"✓ iOS on Duo", @"Cancel"])]);
+    assert([[modeSheet.actions valueForKey:@"title"] isEqualToArray:(@[automatic, @"iPadOS", @"iOS", @"✓ iOS on Duo", @"iPad touch", @"Cancel"])]);
     UIAlertAction *ipados = nil;
     for (UIAlertAction *action in modeSheet.actions) if ([action.title isEqual:@"iPadOS"]) ipados = action;
     assert(ipados != nil);
@@ -2039,19 +2421,153 @@ static void TestIPadM5RenderProfile(void) {
     assert([[(UIButton *)Find(self.controller.view, @"wow.launcher.interfaceMode") configuration].title
         isEqual:@"Interface Mode: iPadOS"]);
 
-    // --- the overlay switch writes the shared store, keeping the layout's own values
-    UISwitch *overlay = [self toggle:@"wow.performance.overlay"];
-    overlay.on = YES; [overlay sendActionsForControlEvents:UIControlEventValueChanged];
-    NSDictionary *layout = [NSUserDefaults.standardUserDefaults objectForKey:@"WolkaraForeverTouchLayoutV1"];
-    assert([layout[@"performanceOverlayEnabled"] boolValue]);
-    assert([layout[@"opacity"] doubleValue] == 0.4 && [layout[@"rearScale"] doubleValue] == 1.2);
-    NSArray *menuPoint = layout[@"positions"][@"menu"];
-    assert(fabs([menuPoint[1] doubleValue] - 0.2) < 0.001);
-    assert(overlay.on && [[(UILabel *)Find(self.controller.view, @"wow.performance.overlay.label") text] isEqual:@"Performance Overlay"]);
-    overlay.on = NO; [overlay sendActionsForControlEvents:UIControlEventValueChanged];
-    assert(![[NSUserDefaults.standardUserDefaults objectForKey:@"WolkaraForeverTouchLayoutV1"][@"performanceOverlayEnabled"] boolValue]);
-    assert(!overlay.on && [[(UILabel *)Find(self.controller.view, @"wow.performance.overlay.label") text] isEqual:@"Performance Overlay"]);
-    overlay.on = YES; [overlay sendActionsForControlEvents:UIControlEventValueChanged];
+    // --- iPad touch: the fifth choice stores "ipadtouch", starts a clean run, and is the only
+    // mode the crash fallback watches.
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setInteger:1 forKey:@"WolkaraForeverTouchUncleanStarts"];
+    [[self row:@"wow.launcher.interfaceMode"] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    PumpUntil(^{ return (BOOL)([self.controller.presentedViewController isKindOfClass:UIAlertController.class]); }, 5.0);
+    modeSheet = (id)self.controller.presentedViewController;
+    assert([[modeSheet.actions valueForKey:@"title"] isEqualToArray:(@[automatic, @"✓ iPadOS", @"iOS", @"iOS on Duo", @"iPad touch", @"Cancel"])]);
+    UIAlertAction *ipadTouch = nil;
+    for (UIAlertAction *action in modeSheet.actions) if ([action.title isEqual:@"iPad touch"]) ipadTouch = action;
+    assert(ipadTouch != nil);
+    [self.controller dismissViewControllerAnimated:NO completion:nil];
+    RunAction(ipadTouch);
+    PumpUntil(^{ return (BOOL)(self.controller.presentedViewController == nil); }, 5.0);
+    assert([[defaults stringForKey:@"WolkaraForeverInterfaceModeV1"] isEqual:@"ipadtouch"]);
+    assert([defaults integerForKey:@"WolkaraForeverTouchUncleanStarts"] == 0);
+    assert([[(UIButton *)Find(self.controller.view, @"wow.launcher.interfaceMode") configuration].title
+        isEqual:@"Interface Mode: iPad touch"]);
+    // The sheet now ticks it.
+    [[self row:@"wow.launcher.interfaceMode"] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    PumpUntil(^{ return (BOOL)([self.controller.presentedViewController isKindOfClass:UIAlertController.class]); }, 5.0);
+    modeSheet = (id)self.controller.presentedViewController;
+    assert([[modeSheet.actions valueForKey:@"title"] isEqualToArray:(@[automatic, @"iPadOS", @"iOS", @"iOS on Duo", @"✓ iPad touch", @"Cancel"])]);
+    [self.controller dismissViewControllerAnimated:NO completion:nil];
+    PumpUntil(^{ return (BOOL)(self.controller.presentedViewController == nil); }, 5.0);
+
+    // --- the crash fallback, shown once in the launcher. One unclean start changes nothing.
+    [defaults setInteger:1 forKey:@"WolkaraForeverTouchUncleanStarts"];
+    [self.controller viewDidAppear:NO];
+    Pump(0.3);
+    assert(self.controller.presentedViewController == nil);
+    assert([[defaults stringForKey:@"WolkaraForeverInterfaceModeV1"] isEqual:@"ipadtouch"]);
+    assert([defaults integerForKey:@"WolkaraForeverTouchUncleanStarts"] == 1);
+    // Two in a row: iPadOS again, the count cleared, and one message saying why.
+    [defaults setInteger:2 forKey:@"WolkaraForeverTouchUncleanStarts"];
+    [self.controller viewDidAppear:NO];
+    PumpUntil(^{ return (BOOL)([self.controller.presentedViewController isKindOfClass:UIAlertController.class]); }, 5.0);
+    UIAlertController *fallback = (id)self.controller.presentedViewController;
+    assert([fallback.title isEqual:@"iPad touch turned off"]);
+    assert([fallback.message containsString:@"twice in a row"] && [fallback.message containsString:@"iPadOS"]);
+    assert([[defaults stringForKey:@"WolkaraForeverInterfaceModeV1"] isEqual:@"ipados"]);
+    assert([defaults integerForKey:@"WolkaraForeverTouchUncleanStarts"] == 0);
+    assert([[(UIButton *)Find(self.controller.view, @"wow.launcher.interfaceMode") configuration].title
+        isEqual:@"Interface Mode: iPadOS"]);
+    [self.controller dismissViewControllerAnimated:NO completion:nil];
+    PumpUntil(^{ return (BOOL)(self.controller.presentedViewController == nil); }, 5.0);
+    // Shown once: nothing more on the next appearance.
+    [self.controller viewDidAppear:NO];
+    Pump(0.3);
+    assert(self.controller.presentedViewController == nil);
+    // Not while a game is starting, running or finished: the mode is not the user's to have changed
+    // under a session, and the message would land on a page that is not theirs. The fallback waits
+    // for the next appearance of an idle launcher.
+    for (NSString *flag in @[@"_starting", @"_running", @"sessionUsed"]) {
+        [defaults setObject:@"ipadtouch" forKey:@"WolkaraForeverInterfaceModeV1"];
+        [defaults setInteger:2 forKey:@"WolkaraForeverTouchUncleanStarts"];
+        if ([flag isEqual:@"sessionUsed"]) self.controller.sessionUsed = YES; else [self.controller setValue:@YES forKey:flag];
+        [self.controller viewDidAppear:NO];
+        Pump(0.2);
+        assert(self.controller.presentedViewController == nil);
+        assert([[defaults stringForKey:@"WolkaraForeverInterfaceModeV1"] isEqual:@"ipadtouch"]);
+        assert([defaults integerForKey:@"WolkaraForeverTouchUncleanStarts"] == 2);
+        if ([flag isEqual:@"sessionUsed"]) self.controller.sessionUsed = NO; else [self.controller setValue:@NO forKey:flag];
+    }
+    // Idle again: the same state now falls back, with its one message.
+    [self.controller viewDidAppear:NO];
+    PumpUntil(^{ return (BOOL)([self.controller.presentedViewController isKindOfClass:UIAlertController.class]); }, 5.0);
+    assert([[defaults stringForKey:@"WolkaraForeverInterfaceModeV1"] isEqual:@"ipados"]);
+    assert([defaults integerForKey:@"WolkaraForeverTouchUncleanStarts"] == 0);
+    [self.controller dismissViewControllerAnimated:NO completion:nil];
+    PumpUntil(^{ return (BOOL)(self.controller.presentedViewController == nil); }, 5.0);
+    // No other mode is ever watched, whatever the count says.
+    for (NSString *other in @[@"ipados", @"ios", @"iosduo", @"auto"]) {
+        [defaults setObject:other forKey:@"WolkaraForeverInterfaceModeV1"];
+        [defaults setInteger:4 forKey:@"WolkaraForeverTouchUncleanStarts"];
+        [self.controller viewDidAppear:NO];
+        Pump(0.2);
+        assert(self.controller.presentedViewController == nil);
+        assert([[defaults stringForKey:@"WolkaraForeverInterfaceModeV1"] isEqual:other]);
+        assert([defaults integerForKey:@"WolkaraForeverTouchUncleanStarts"] == 4);
+    }
+    [defaults removeObjectForKey:@"WolkaraForeverTouchUncleanStarts"];
+    [defaults setObject:@"ipados" forKey:@"WolkaraForeverInterfaceModeV1"];
+    [self.controller render];
+
+    // --- Battery Saver: one switch, and the two choices on a page of their own. The page is a
+    // door, not a summary: its title never changes, and it opens whether the switch is on or off,
+    // because the choices are remembered independently of the mode that applies them.
+    assert([[(UIButton *)Find(self.controller.view, @"wow.performance.batterySaver") configuration].title
+        isEqual:@"Battery Saver Options"]);
+    UISwitch *batterySaverSwitch = [self toggle:@"wow.performance.batterySaverMode"];
+    assert(batterySaverSwitch != nil && !batterySaverSwitch.on);
+    assert([(UIButton *)Find(self.controller.view, @"wow.performance.batterySaver") isEnabled]);
+    [[self row:@"wow.performance.batterySaver"] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    Pump(0.6);
+    UIViewController *saverFrame = self.controller.presentedViewController;
+    assert([saverFrame isKindOfClass:UINavigationController.class]);
+    UIViewController *saverPage = ((UINavigationController *)saverFrame).viewControllers.firstObject;
+    assert([saverPage isKindOfClass:NSClassFromString(@"AKBatterySaverOptionsViewController")]);
+    assert([saverPage.navigationItem.title isEqual:@"BATTERY SAVER"]);
+    // Both groups, the current choice marked, and every row usable with the mode off.
+    UIButton *limitOff = (id)Find(saverPage.view, @"batterySaver.limit.off");
+    assert(limitOff != nil && [[limitOff.configuration title] isEqual:@"✓ Off"]);
+    assert([[(UIButton *)Find(saverPage.view, @"batterySaver.limit.30") configuration].title isEqual:@"30 FPS"]);
+    assert([[(UIButton *)Find(saverPage.view, @"batterySaver.afk.off") configuration].title isEqual:@"✓ Off"]);
+    assert([[(UIButton *)Find(saverPage.view, @"batterySaver.afk.5") configuration].title isEqual:@"5 minutes"]);
+    [self capture:@"battery-saver.png"];
+    // Choosing writes the stored value at once, and moves the mark.
+    [(UIButton *)Find(saverPage.view, @"batterySaver.limit.30") sendActionsForControlEvents:UIControlEventTouchUpInside];
+    assert([[NSUserDefaults.standardUserDefaults stringForKey:@"WolkaraForeverBatterySaverFrameLimitV1"]
+            isEqual:@"30"]);
+    assert([[(UIButton *)Find(saverPage.view, @"batterySaver.limit.30") configuration].title isEqual:@"✓ 30 FPS"]);
+    assert([[(UIButton *)Find(saverPage.view, @"batterySaver.limit.off") configuration].title isEqual:@"Off"]);
+    [(UIButton *)Find(saverPage.view, @"batterySaver.afk.5") sendActionsForControlEvents:UIControlEventTouchUpInside];
+    assert([NSUserDefaults.standardUserDefaults integerForKey:@"WolkaraForeverBatterySaverAFKMinutesV1"] == 5);
+    assert([[(UIButton *)Find(saverPage.view, @"batterySaver.afk.5") configuration].title isEqual:@"✓ 5 minutes"]);
+    // Stored, and not yet in force: nothing has been started, so the launch snapshot the guest
+    // would read is still off.
+    assert(!AKBatterySaverLaunchEnabled());
+    TapBarItem(saverPage.navigationItem.leftBarButtonItem);
+    PumpUntil(^{ return (BOOL)(self.controller.presentedViewController == nil); }, 20.0);
+    // The choices survive the mode being off: they are what the switch turns on.
+    assert(AKBatterySaverStoredFrameLimit() == AKBatterySaverFrameLimit30);
+    assert(AKBatterySaverStoredAFKMinutes() == 5);
+    assert([[(UIButton *)Find(self.controller.view, @"wow.performance.batterySaver") configuration].title
+        isEqual:@"Battery Saver Options"]);
+    batterySaverSwitch = [self toggle:@"wow.performance.batterySaverMode"];
+    batterySaverSwitch.on = YES; [batterySaverSwitch sendActionsForControlEvents:UIControlEventValueChanged];
+    Pump(0.3);
+    assert([NSUserDefaults.standardUserDefaults boolForKey:@"WolkaraForeverBatterySaverEnabledV1"]);
+    assert(AKBatterySaverStoredEnabled());
+    // Taking the snapshot - what the app does immediately before it starts a guest - is what puts
+    // the choice in force for the session.
+    AKBatterySaverCommitLaunchSnapshot();
+    assert(AKBatterySaverLaunchEnabled());
+    assert(AKBatterySaverLaunchFrameLimit() == AKBatterySaverFrameLimit30);
+    assert(AKBatterySaverLaunchAFKMinutes() == 5);
+    // Back to Off for everything that follows: the baselines and the remaining steps are of a
+    // page nobody has opted into, which is also the default an installation starts with.
+    AKBatterySaverSetFrameLimit(AKBatterySaverFrameLimitOff);
+    AKBatterySaverSetAFKMinutes(0);
+    AKBatterySaverSetEnabled(NO);
+    [self.controller render];
+    Pump(0.3);
+    assert([[(UIButton *)Find(self.controller.view, @"wow.performance.batterySaver") configuration].title
+        isEqual:@"Battery Saver Options"]);
+    assert(![self toggle:@"wow.performance.batterySaverMode"].on);
 
     // --- Open Settings Folder opens Forever's WTF folder and changes nothing
     __block NSURL *folder = nil;
@@ -2144,6 +2660,11 @@ static int backupsBeforePerformance;
     NSString *config = [self configText];
     BOOL enabled = NO;
     assert([self gamepadAssignments:config enabled:&enabled] == 1 && enabled);
+    // The row means the interface, and it is one cvar: this client persists its own GamePad*
+    // settings and no enable flag, so the write must leave those settings exactly as they were.
+    assert([config containsString:@"SET GamePadCameraYawSpeed \"1.5\""]);
+    assert([config containsString:@"SET GamePadBackPedalThreshold \"0.9\""]);
+    assert(![config containsString:@"GamePadWindow"]);
     assert([config containsString:@"SET accountName \"TESTACCOUNT\""]);
     UISwitch *gamepad = [self toggle:@"wow.performance.gamepad"];
     assert(gamepad.on && [[(UILabel *)Find(self.controller.view, @"wow.performance.gamepad.label") text] isEqual:@"Gamepad UI"]);
@@ -2356,27 +2877,20 @@ static int backupsBeforePerformance;
 
 #pragma mark - Battery-saving sound
 
-// The sound path row (patch 0065): a switch, on by default - the game's sound without iOS's HAL, whose
-// Bluetooth plug-in took a quarter of a core on the iPad. It stores YES or NO in the one key both audio adapters read at
-// the game's first sound call (AKAudioModel.h), and nothing else; off is the old path, for audio problems on the iPad.
+// The sound path (patch 0065) is no longer a row: the game's sound without iOS's HAL is a
+// performance fix, not a preference, so the page turns it on for every launch and nothing on
+// the device can put the game back on the HAL path.
 - (void)checkSoundPathRow {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    [defaults removeObjectForKey:@"WolkaraForeverAudioAvoidHAL"];
-    [self.controller render];
-    UISwitch *sound = [self toggle:@"wow.performance.audioAvoidHAL"];
-    assert(sound.on && sound.enabled && sound.allTargets.count > 0);
-    assert([[(UILabel *)Find(self.controller.view, @"wow.performance.audioAvoidHAL.label") text] isEqual:@"Battery-saving sound"]);
-    sound.on = NO; [sound sendActionsForControlEvents:UIControlEventValueChanged];
-    assert([defaults objectForKey:@"WolkaraForeverAudioAvoidHAL"] != nil && ![defaults boolForKey:@"WolkaraForeverAudioAvoidHAL"]);
-    assert(![self toggle:@"wow.performance.audioAvoidHAL"].on);
-    sound.on = YES; [sound sendActionsForControlEvents:UIControlEventValueChanged];
-    assert([defaults boolForKey:@"WolkaraForeverAudioAvoidHAL"] && [self toggle:@"wow.performance.audioAvoidHAL"].on);
-    // A stored value that is not the row's (a string) reads as on, as the adapters read it.
-    [defaults setObject:@"no" forKey:@"WolkaraForeverAudioAvoidHAL"];
-    [self.controller render];
-    assert([self toggle:@"wow.performance.audioAvoidHAL"].on);
-    [defaults removeObjectForKey:@"WolkaraForeverAudioAvoidHAL"];
-    [self.controller render];
+    assert([self toggle:@"wow.performance.audioAvoidHAL"] == nil);
+    assert(Find(self.controller.view, @"wow.performance.audioAvoidHAL") == nil);
+    // A copy stored off while the row existed is turned back on when a page is built.
+    [defaults setBool:NO forKey:@"WolkaraForeverAudioAvoidHAL"];
+    TKWoWViewController *fresh = [[TKWoWViewController alloc]
+        initWithLibrary:(id)[self.controller valueForKey:@"_library"]];
+    [fresh loadViewIfNeeded];
+    assert([defaults boolForKey:@"WolkaraForeverAudioAvoidHAL"]);
+    [fresh.view removeFromSuperview];
 }
 
 #pragma mark - The app's language, and the game's
@@ -2526,6 +3040,12 @@ static int backupsBeforePerformance;
     // A product name stays itself in both languages.
     assert([[(UILabel *)Find(self.controller.view, @"wow.performance.gamepad.label") text]
         isEqual:@"Gamepad-Oberfläche"]);
+    // Battery Saver's mode switch and the row that opens its options: the words a German page
+    // needs for a setting that has never been touched.
+    assert([[(UIButton *)Find(self.controller.view, @"wow.performance.batterySaver") configuration].title
+        isEqual:@"Akku-Sparmodus-Optionen"]);
+    assert([[(UILabel *)Find(self.controller.view, @"wow.performance.batterySaverMode.label") text]
+        isEqual:@"Akku-Sparmodus"]);
     // Section headings, which were made before this language existed.
     assert([[(UILabel *)Find(self.controller.view, @"wow.heading.edition") text] isEqual:@"SPIELVERWALTUNG"]);
     assert([[(UILabel *)Find(self.controller.view, @"wow.heading.profile") text] isEqual:@"LEISTUNGSVERWALTUNG"]);
@@ -2647,7 +3167,10 @@ static NSArray<NSString *> *VisibleTexts(UIView *view) {
     UINavigationController *frame = [self settledPresentedController];
     assert([frame isKindOfClass:UINavigationController.class]);
     UIViewController *page = frame.topViewController;
-    assert([page.title isEqual:@"ADD-ON-VERWALTUNG"]);
+    // The page names itself on its navigation item, not through -[UIViewController setTitle:]:
+    // that setter faulted on the installed build while this page was being created (2026-11-23),
+    // and the bar reads the item's title anyway.
+    assert([page.navigationItem.title isEqual:@"ADD-ON-VERWALTUNG"]);
     [self.window layoutIfNeeded];
     [self assertGermanOnlyInView:page.view page:@"ADD-ON-VERWALTUNG"];
     [self capture:@"wow-addons-de.png"];
@@ -2667,12 +3190,15 @@ static NSArray<NSString *> *VisibleTexts(UIView *view) {
     [self.window layoutIfNeeded];
     [self assertGermanOnlyInView:page.view page:@"voice settings"];
     [self capture:@"wow-voice-de.png"];
-    UIButton *test=(id)Find(page.view,@"voice.test");
-    assert(test!=nil);
-    [test sendActionsForControlEvents:UIControlEventTouchUpInside];
-    [self performSelector:@selector(checkGermanVoiceTest) withObject:nil afterDelay:0.8];
+    // The dictation test has one door, the home page's own row, in German too.
+    assert(Find(page.view, @"voice.test") == nil);
+    [(AKVoiceViewController *)page done];
+    [self performSelector:@selector(checkGermanVoiceTest) withObject:nil afterDelay:0.9];
 }
 - (void)checkGermanVoiceTest {
+    PumpUntil(^{ return (BOOL)(self.controller.presentedViewController == nil); }, 20.0);
+    [self.controller testVoice];
+    Pump(0.7);
     UINavigationController *frame = [self settledPresentedController];
     assert([frame isKindOfClass:UINavigationController.class]);
     UIViewController *page = frame.topViewController;
@@ -2681,9 +3207,8 @@ static NSArray<NSString *> *VisibleTexts(UIView *view) {
     [self.window layoutIfNeeded];
     [self assertGermanOnlyInView:page.view page:@"voice test"];
     [self capture:@"wow-voice-test-de.png"];
-    [frame popViewControllerAnimated:NO];
-    [self.controller dismissViewControllerAnimated:NO completion:nil];
-    [self performSelector:@selector(openGermanSettings) withObject:nil afterDelay:0.4];
+    [(AKVoiceTestViewController *)page done];
+    [self performSelector:@selector(openGermanSettings) withObject:nil afterDelay:0.6];
 }
 - (void)openGermanSettings {
     [self.controller settings];
@@ -2695,7 +3220,7 @@ static NSArray<NSString *> *VisibleTexts(UIView *view) {
     assert([sheet.message containsString:@"Aktualisierungen werden automatisch installiert"]);
     NSArray *titles = [sheet.actions valueForKey:@"title"];
     for (NSString *expected in @[@"Spieldateien prüfen und reparieren",
-                                 @"Diagnose und Protokolle", @"Eingabediagnose einschalten",
+                                 @"Diagnose und Protokolle", @"Diagnose für den Add-on-Manager",
                                  @"Über diese App und Open-Source-Lizenzen",
                                  @"Abbrechen"])
         assert([titles containsObject:expected]);
@@ -2824,7 +3349,7 @@ static NSArray<NSString *> *VisibleTexts(UIView *view) {
     assert(regions != nil);
     assert(CancelActions(regions) == 1);
     assert([[regions.actions valueForKey:@"title"]
-        isEqualToArray:(@[@"Europe", @"Americas", @"Korea", @"Taiwan", @"Cancel"])]);
+        isEqualToArray:(@[@"Europe", @"Americas", @"Korea", @"Taiwan", @"China", @"Cancel"])]);
     UIAlertAction *americas = nil;
     for (UIAlertAction *action in regions.actions) if ([action.title isEqual:@"Americas"]) americas = action;
     assert(americas != nil);
@@ -2897,9 +3422,15 @@ static NSArray<NSString *> *VisibleTexts(UIView *view) {
     assert(settings != nil);
     assert(CancelActions(settings) == 1);
     assert([[settings.actions valueForKey:@"title"] isEqualToArray:
-        (@[@"Verify and repair game files", @"Diagnostics and logs", @"Arm network health for next launch",
-           @"Turn on input diagnostics", @"About and open-source licenses", @"Cancel"])]);
+        (@[@"Verify and repair game files", @"Diagnostics and logs",
+           @"Arm network health for next launch",
+           @"Add-On Manager diagnostics", @"About and open-source licenses", @"Cancel"])]);
     assert(![[settings.actions valueForKey:@"title"] containsObject:@"Manage add-ons"]);
+    // No diagnostic switch lives at the Settings root: both of them are on the page below, each
+    // with the sentence that says what it records.
+    for (UIAlertAction *action in settings.actions)
+        assert(![action.title isEqual:@"Turn on input diagnostics"] &&
+               ![action.title isEqual:@"Turn off input diagnostics"]);
     // Diagnostics, from the sheet: the block the item is wired to is the one that runs.
     __block NSInteger diagnostics = 0;
     self.controller.showDiagnostics = ^{ diagnostics++; };
@@ -2911,6 +3442,46 @@ static NSArray<NSString *> *VisibleTexts(UIView *view) {
     Pump(0.4);
     assert(diagnostics == 1);
     self.controller.showDiagnostics = nil;
+
+    // The diagnostics page: both switches, logging off by default, and the add-on switch writes
+    // the stored value the page says it writes.
+    TapBarItem(gear);
+    Pump(0.7);
+    settings = WaitForSheetTitled(self.controller, @"Settings", 20.0);
+    UIAlertAction *addonDiagnostics = nil;
+    for (UIAlertAction *action in settings.actions)
+        if ([action.title isEqual:@"Add-On Manager diagnostics"]) addonDiagnostics = action;
+    assert(addonDiagnostics != nil);
+    [self.controller dismissViewControllerAnimated:NO completion:nil];
+    TKAddonHubSetDiagnosticsEnabled(NO);
+    RunAction(addonDiagnostics);
+    Pump(1.0);
+    UIViewController *presented = self.controller.presentedViewController;
+    assert([presented isKindOfClass:UINavigationController.class]);
+    UITableViewController *page = (UITableViewController *)((UINavigationController *)presented).topViewController;
+    assert([page isKindOfClass:TKAddonDiagnosticsViewController.class]);
+    [page loadViewIfNeeded];
+    UITableViewCell *eventsRow = [page tableView:page.tableView
+                          cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+    UISwitch *events = (UISwitch *)eventsRow.accessoryView;
+    assert([events.accessibilityIdentifier isEqual:@"wow.addons.diagnostics.events"]);
+    assert(!events.isOn);
+    events.on = YES;
+    [events sendActionsForControlEvents:UIControlEventValueChanged];
+    assert(TKAddonHubDiagnosticsEnabled());
+    assert([NSUserDefaults.standardUserDefaults boolForKey:TKAddonHubDiagnosticsEnabledKey]);
+    events.on = NO;
+    [events sendActionsForControlEvents:UIControlEventValueChanged];
+    assert(!TKAddonHubDiagnosticsEnabled());
+    UITableViewCell *inputRow = [page tableView:page.tableView
+                         cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:1]];
+    UISwitch *inputSwitch = (UISwitch *)inputRow.accessoryView;
+    assert([inputSwitch.accessibilityIdentifier isEqual:@"wow.addons.diagnostics.input"]);
+    UITableViewCell *logRow = [page tableView:page.tableView
+                       cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:2]];
+    assert([logRow.accessibilityIdentifier isEqual:@"wow.addons.diagnostics.log"]);
+    [self.controller dismissViewControllerAnimated:NO completion:nil];
+    Pump(0.7);
     // ... and About, which pushes its page onto the launcher's own stack.
     TapBarItem(gear);
     Pump(0.7);
@@ -2934,17 +3505,22 @@ static NSArray<NSString *> *VisibleTexts(UIView *view) {
                                    @"wow.launcher.layoutCreate", @"wow.launcher.layoutRestore",
                                    @"wow.launcher.layoutBackup",
                                    @"wow.permissions", @"wow.voice", @"wow.touchpad",
+                                   @"wow.voice.test",
                                    @"wow.performance.deviceProfile", @"wow.performance.renderProfile",
                                    @"wow.performance.backup",
                                    @"wow.performance.reset", @"wow.performance.restore",
                                    @"wow.performance.settingsFolder", @"wow.primary", @"wow.diagnostics"])
         assert([[self row:identifier] allTargets].count > 0);
-    for (NSString *identifier in @[@"wow.performance.gamepad", @"wow.performance.overlay"])
-        assert([self toggle:identifier].allTargets.count > 0);
+    assert([self toggle:@"wow.performance.gamepad"].allTargets.count > 0);
+    assert([self toggle:@"wow.performance.batterySaverMode"].allTargets.count > 0);
+    assert([[self row:@"wow.performance.batterySaver"] allTargets].count > 0);
     for (UIBarButtonItem *item in @[gear, refresh])
         assert(item.target != nil && item.action != NULL);
+    // Last, after every reviewed picture: opening the login row's sheet leaves that row
+    // crossfading through the next state change, which no baseline should have to carry.
+    [self checkStaySignedIn];
 
-    puts("WoW UIKit PASS: automatic check/update, offline retry, edition race, background cancellation, verified launch, inline preparation/failure/session end, no duplicate launches and bundled licenses; home page headings, rows, order, identifiers, labels, enabled states and the recommendation row; the Launcher Manager card (Automatic, iPadOS and iOS on Duo, each resolved from the stored choice, persisted, and no package moved by a switch) and the bundled-package page it opens; backup, confirmed reset, gamepad config, folder picker and restore flow; device profile (automatic, preview and the way back), render profile with the quality a device was measured at, no game-file write from either; the app language as a setting of its own (config ownership and migration, the row, immediate German and immediate English, no raw keys, the one-time German game-language offer through the validated locale writer, and German at the largest text size); and every control on the home page pressed - the edition sheet, download preferences and its Region sub-sheet, the app language row, all three add-on rows, the add-on folder browser, the permissions row, both voice pages, all nine Performance rows and both switches, the primary button, the Diagnostics button, and both navigation items.");
+    puts("WoW UIKit PASS: automatic check/update, offline retry, edition race, background cancellation, verified launch, inline preparation/failure/session end, no duplicate launches and bundled licenses; home page headings, rows, order, identifiers, labels, enabled states and the recommendation row; the Launcher Manager card (Automatic, iPadOS and iOS on Duo, each resolved from the stored choice, persisted, and no package moved by a switch) and the bundled-package page it opens; backup, confirmed reset, gamepad config (the stored choice, one GamePadEnable assignment, the client's own GamePad settings untouched), folder picker and restore flow; device profile (automatic, preview and the way back), render profile with the quality a device was measured at, no game-file write from either; Battery Saver Mode and the options page it owns - both choices, what Automatic means, that the choices are remembered with the mode off, that neither is in force until the launch snapshot is taken, and that off installs nothing; the app language as a setting of its own (config ownership and migration, the row, immediate German and immediate English, no raw keys, the one-time German game-language offer through the validated locale writer, and German at the largest text size); and every control on the home page pressed - the edition sheet, download preferences and its Region sub-sheet, the app language row, all three add-on rows, the add-on folder browser, the permissions row, both voice pages and the dictation test, all nine Performance rows, the gamepad switch and the Battery Saver options page, the primary button, the Diagnostics button, and both navigation items; Stay signed in (offered only with experimental login, confirmed first, no start and no browser without Face ID or the passcode, and removed when turned off).");
     fflush(stdout);
     if (![NSProcessInfo.processInfo.arguments containsObject:@"--preview"]) exit(0);
     // Leave a ready home for visual inspection; no real download or guest runs.
@@ -2976,21 +3552,19 @@ static NSArray<NSString *> *VisibleTexts(UIView *view) {
     // handler rechecks the same guard.
     for (NSString *identifier in @[@"wow.performance.backup", @"wow.performance.reset",
                                    @"wow.performance.restore", @"wow.performance.settingsFolder",
-                                   @"wow.performance.deviceProfile", @"wow.performance.renderProfile"])
+                                   @"wow.performance.deviceProfile", @"wow.performance.renderProfile",
+                                   @"wow.performance.batterySaver"])
         assert(![self row:identifier].enabled);
     // All text is grey while starting, including the two navigation rows that
     // used to stay gold.
     assert(![self row:@"wow.addons.macEver"].enabled);
     assert(![self row:@"wow.permissions"].enabled);
     assert(![self toggle:@"wow.performance.gamepad"].enabled);
-    assert(![self toggle:@"wow.performance.overlay"].enabled);
-    assert(![self toggle:@"wow.performance.audioAvoidHAL"].enabled);
+    assert(![self toggle:@"wow.performance.batterySaverMode"].enabled);
     // ...and their labels are the same grey as the rows beside them, rather than
     // keeping the white they use when they are usable.
     assert(CGColorEqualToColor([(UILabel *)Find(self.controller.view, @"wow.performance.gamepad.label") textColor].CGColor,
                                [(UIButton *)Find(self.controller.view, @"wow.addons.macEver") configuration].baseForegroundColor.CGColor));
-    assert(CGColorEqualToColor([(UILabel *)Find(self.controller.view, @"wow.performance.overlay.label") textColor].CGColor,
-                               [(UIButton *)Find(self.controller.view, @"wow.permissions") configuration].baseForegroundColor.CGColor));
     assert(self.controller.navigationController.viewControllers.count==1);
     unsigned before=atomic_load(&requests);
     [self.controller refresh];
@@ -3056,5 +3630,11 @@ static NSArray<NSString *> *VisibleTexts(UIView *view) {
 }
 @end
 int main(int argc, char **argv) {
+    // The suite waits for this line before it reads a verdict, and reads it from the system log:
+    // `simctl launch --stdout` does not capture this app's console at all on this runtime
+    // (measured 2026-11-25 - the file is never created), so the line is logged the way the
+    // verdict is. It used to be a line nothing printed, so a fixture that launched and ran
+    // perfectly was reported as "could not be launched" three times.
+    NSLog(@"launcher fixture UI launched");
     @autoreleasepool { return UIApplicationMain(argc,argv,nil,NSStringFromClass(TKWoWFixtureApp.class)); }
 }

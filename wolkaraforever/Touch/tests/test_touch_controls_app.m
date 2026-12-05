@@ -1922,7 +1922,10 @@ static void AKFixtureCheckToolbarDock(UIView *host, AKInputFixtureView *guest, B
     assert(contracts.count == 2 && [contracts[@"left-handed"] leftHanded] && ![contracts[@"right-handed"] leftHanded]);
     // The fixture's window is a portrait iPad; TouchPlay's layout is for landscape, so the host is made the iPad Pro's
     // landscape size for this check (the layout units are height / 1024: here one point each) and put back after.
-    CGRect savedFrame = host.frame;
+    // The platform's container keeps the host at its own size on every layout, so the container is resized with it.
+    UIView *container = [host.superview isKindOfClass:NSClassFromString(@"AKHostContainerView")] ? host.superview : nil;
+    CGRect savedFrame = host.frame, savedContainerFrame = container.frame;
+    container.frame = CGRectMake(0, 0, 1366, 1024);
     host.frame = CGRectMake(0, 0, 1366, 1024);
     [host layoutIfNeeded];
     CGSize size = host.bounds.size;
@@ -2030,6 +2033,7 @@ static void AKFixtureCheckToolbarDock(UIView *host, AKInputFixtureView *guest, B
     [controls dismissKeyboard];
     AKDrainFixtureEvents();
     areas.contract = nil;
+    container.frame = savedContainerFrame;
     host.frame = savedFrame;
     AKFixtureSetToolbarCollapsed(controls, foldedAtStart);
     [host layoutIfNeeded]; [controls layoutIfNeeded];

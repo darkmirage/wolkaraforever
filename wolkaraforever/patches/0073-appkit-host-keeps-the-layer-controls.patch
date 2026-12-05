@@ -301,7 +301,7 @@ index a38fd8e..5c64515 100644
          _softwareCursor=[NSProcessInfo.processInfo.arguments containsObject:@"--software-cursor"];
          AKLog(@"cursor presentation=%@",_softwareCursor?@"software overlay":@"native iPad pointer");
          _rawPointer=!AKPointerAccelerationEnabled(); _rawSpeed=AKPointerSpeed();
-@@ -482,105 +478,23 @@ static BOOL AKMobileInterface(void) {
+@@ -482,105 +478,29 @@ static BOOL AKMobileInterface(void) {
  }
 +// The layer's controls (wolkaraforever/Touch/TouchControls.m) replace the platform's: a toolbar
 +// over the game, which places itself and reads the touches that land on this view. They have
@@ -414,7 +414,13 @@ index a38fd8e..5c64515 100644
 -    // as a Mac whose screen ends where the columns begin.
 -    if (!CGRectEqualToRect(self.frame, game)) self.frame = game;
 -    AKScreenSetGameSize(game.size.width, game.size.height);
-+    if (parent != self && !CGRectEqualToRect(self.frame, parent.bounds)) self.frame = parent.bounds;
++    if (parent == self) return;
++    // Size and centre, not frame: the password keyboard slides the game up with a transform, which a frame
++    // compared and set here on every layout would undo.
++    CGRect area = parent.bounds;
++    CGPoint centre = CGPointMake(CGRectGetMidX(area), CGRectGetMidY(area));
++    if (!CGSizeEqualToSize(self.bounds.size, area.size)) self.bounds = (CGRect){CGPointZero, area.size};
++    if (!CGPointEqualToPoint(self.center, centre)) self.center = centre;
  }
  - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
      UIView *target=[super hitTest:point withEvent:event];

@@ -1,6 +1,8 @@
+diff --git a/translation/AppKit/AppKit.m b/translation/AppKit/AppKit.m
+index 94fcd35..7473c51 100644
 --- a/translation/AppKit/AppKit.m
 +++ b/translation/AppKit/AppKit.m
-@@ -386,7 +386,7 @@
+@@ -451,7 +451,7 @@ static BOOL AKMobileInterface(void) {
      if ((self = [super initWithFrame:f])) {
          // The mobile interface's direct gestures need a second finger, for the pinch that
          // zooms the camera. The Standard interface keeps the single-touch host it has
@@ -9,8 +11,8 @@
          if (AKMobileInterface()) {
              self.multipleTouchEnabled = YES;
              _pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(directPinch:)];
-@@ -1119,7 +1119,7 @@
-     if ([self handleTrackpadTouches:t event:ev]) return;
+@@ -1300,7 +1300,7 @@ static BOOL AKIsFinger(NSSet<UITouch *> *t) { return t.anyObject.type == UITouch
+     if ([self rawPointerOwns:t]) return;
      if (_touchAreas.liveContract && !(t = [self touchesOutsideEdgeZone:t]).count) return;
      BOOL r = AKIsRight(ev);
 -    if (!r && AKMobileInterface() && AKIsFinger(t) && ![self usesRelativeMouse]) {
@@ -18,7 +20,7 @@
          if (_touchAreas) {
              if (!_directFingers) _directFingers = [NSHashTable weakObjectsHashTable];
              for (UITouch *touch in t) [_directFingers addObject:touch];
-@@ -1127,12 +1127,14 @@
+@@ -1308,12 +1308,14 @@ static BOOL AKIsFinger(NSSet<UITouch *> *t) { return t.anyObject.type == UITouch
          if ([self directGestureActive] || t.count > 1) { [self beginDirectMulti]; return; }
          [self reconcileModifiers:AKMods(ev.modifierFlags)];
          _directTouch = t.anyObject;

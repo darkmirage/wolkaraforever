@@ -183,10 +183,10 @@ wolkaraforever/Touch/LayoutStore.h translation/AppKit/LayoutStore.h add
 wolkaraforever/Touch/LayoutStore.h launcher/WoW/LayoutStore.h add
 wolkaraforever/Touch/LayoutStore.m translation/AppKit/LayoutStore.m add
 wolkaraforever/Touch/LayoutStore.m launcher/WoW/LayoutStore.m add
-wolkaraforever/Touch/TouchCameraGesture.h translation/AppKit/TouchCameraGesture.h add
-wolkaraforever/Touch/TouchCameraGesture.m translation/AppKit/TouchCameraGesture.m add
 wolkaraforever/Touch/TouchAreas.h translation/AppKit/TouchAreas.h add
 wolkaraforever/Touch/TouchAreas.m translation/AppKit/TouchAreas.m add
+wolkaraforever/Touch/TouchCameraGesture.h translation/AppKit/TouchCameraGesture.h add
+wolkaraforever/Touch/TouchCameraGesture.m translation/AppKit/TouchCameraGesture.m add
 wolkaraforever/Touch/TouchContract.h translation/AppKit/TouchContract.h add
 wolkaraforever/Touch/TouchContract.h launcher/WoW/TouchContract.h add
 wolkaraforever/Touch/TouchContract.m translation/AppKit/TouchContract.m add

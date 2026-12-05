@@ -14,6 +14,8 @@
 # Applies to: translation/AppKit/AppKit.m
 # Upstream: no (TouchPlay and iPad touch live in the WolkaraForever layer).
 #
+diff --git a/translation/AppKit/AppKit.m b/translation/AppKit/AppKit.m
+index fc206f8..daddde2 100644
 --- a/translation/AppKit/AppKit.m
 +++ b/translation/AppKit/AppKit.m
 @@ -7,6 +7,7 @@
@@ -21,11 +23,10 @@
  #import "InterfaceMode.h"
  #import "TouchAreas.h"
 +#import "TouchGamepad.h"
--
-+
+ 
  // The guest screen's pixels per point, defined in Screens.m.
  CGFloat AKGuestBackingScale(void);
-@@ -711,10 +712,21 @@
+@@ -933,11 +934,22 @@ static NSEventModifierFlags AKFlagsWithoutKey(NSEventModifierFlags flags, UIKeyb
      // ...nor a finger on a view of the layer's over the game - the walk stick's thumb (0082): a walk
      // and a look are two fingers, not a pinch. With a game window open the stick stays live (0086)
      // so its thumb is still not the pinch's while every other touch is the plain one.
@@ -37,13 +38,14 @@
      CGPoint p = [touch locationInView:self];
      if (_touchAreas.liveContract && [self pointInEdgeZone:p]) return NO;   // nor one in the edge zone (0081)
      return ![_touchAreas ownsTouch:touch] && ![_touchAreas claimsPoint:p];
-+}
+ }
 +// The pinch's start (0087): with a thumb on the walk stick, only a second finger that came within 0.15 s of it, or before
 +// it walked, makes a pinch - and then the stick lets go of its walk; a walking thumb and a later finger are a walk and a
 +// look. Every other recognizer, and the pinch outside iPad touch, begins as before.
 +- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)recognizer {
 +    if (recognizer != _pinch || !_touchAreas) return YES;
 +    return AKWalkStickPinchMayBegin(self);
- }
- - (BOOL)usesRelativeMouse { return AKMouseIsCaptured() && GCMouse.mice.count>0; }
- - (void)captureChanged:(NSNotification *)notification {
++}
+ - (BOOL)wantsPointerLock { return (AKMouseIsCaptured() || _rawPointer) && GCMouse.mice.count>0; }
+ // The free pointer follows the mouse's raw motion: only while iPadOS holds
+ // its own pointer still, or both would move the game's.

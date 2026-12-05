@@ -27,9 +27,11 @@
 # Applies to: translation/AppKit/AppKit.m
 # Upstream: no (TouchPlay and iPad touch live in the WolkaraForever layer).
 #
+diff --git a/translation/AppKit/AppKit.m b/translation/AppKit/AppKit.m
+index eb50441..0cbb0e9 100644
 --- a/translation/AppKit/AppKit.m
 +++ b/translation/AppKit/AppKit.m
-@@ -324,6 +324,10 @@
+@@ -415,6 +415,10 @@ static BOOL AKMobileInterface(void) {
      // take never reaches the gestures above. Nil in every other mode.
      AKTouchAreas *_touchAreas;
      BOOL _touchAreasNoticeAsked;
@@ -40,7 +42,7 @@
  }
  - (BOOL)ak_needsTrackingEvents { return _touchControls.configuring || _touchControls.keyboardVisible || _pressedLeft || _pressedRight || _pressedMiddle; }
  - (instancetype)initWithFrame:(CGRect)f {
-@@ -568,11 +572,32 @@
+@@ -790,11 +794,32 @@ static BOOL AKMobileInterface(void) {
      event.timestamp = NSProcessInfo.processInfo.systemUptime;
      [NSApp postEvent:event atStart:NO];
  }
@@ -72,9 +74,9 @@
 +    if (_touchAreas.contract && [self pointInEdgeZone:p]) return NO;   // nor one in the edge zone (0081)
 +    return ![_touchAreas ownsTouch:touch] && ![_touchAreas claimsPoint:p];
  }
- - (BOOL)usesRelativeMouse { return AKMouseIsCaptured() && GCMouse.mice.count>0; }
- - (void)captureChanged:(NSNotification *)notification {
-@@ -754,6 +779,16 @@
+ - (BOOL)wantsPointerLock { return (AKMouseIsCaptured() || _rawPointer) && GCMouse.mice.count>0; }
+ // The free pointer follows the mouse's raw motion: only while iPadOS holds
+@@ -1034,6 +1059,16 @@ static BOOL AKIsRight(UIEvent *ev) { return (ev.buttonMask & UIEventButtonMaskSe
  static const CGFloat AKDirectSlop = 10;
  static const NSTimeInterval AKDirectHoldDelay = 0.45;
  static const CGFloat AKPinchNotch = 0.07;
@@ -91,7 +93,7 @@
  static BOOL AKIsFinger(NSSet<UITouch *> *t) { return t.anyObject.type == UITouchTypeDirect; }
  - (void)cancelDirectHold { [_directHold invalidate]; _directHold = nil; }
  - (void)directHoldFired {
-@@ -761,6 +796,18 @@
+@@ -1041,6 +1076,18 @@ static BOOL AKIsFinger(NSSet<UITouch *> *t) { return t.anyObject.type == UITouch
      if (!_directPending || _directMulti) return;
      _directPending = NO; _directHeld = YES;
      [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
@@ -110,7 +112,7 @@
      [self postMouse:NSEventTypeRightMouseDown at:_directStart button:1];
      [self postMouse:NSEventTypeRightMouseUp at:_directStart button:1];
      AKLog(@"direct touch: hold became a right click");
-@@ -769,6 +816,7 @@
+@@ -1049,6 +1096,7 @@ static BOOL AKIsFinger(NSSet<UITouch *> *t) { return t.anyObject.type == UITouch
  - (void)beginDirectMulti {
      [self cancelDirectHold];
      _directPending = NO; _directHeld = NO; _directMulti = YES;
@@ -118,7 +120,7 @@
      if (_pressedLeft) [self postMouse:NSEventTypeLeftMouseUp at:_last button:0];
      if (_pressedRight) [self postMouse:NSEventTypeRightMouseUp at:_last button:1];
  }
-@@ -801,12 +849,37 @@
+@@ -1081,6 +1129,30 @@ static BOOL AKIsFinger(NSSet<UITouch *> *t) { return t.anyObject.type == UITouch
      }
  }
  - (BOOL)directGestureActive { return _directTouch != nil || _directMulti; }
@@ -149,14 +151,15 @@
  - (void)touchesBegan:(NSSet<UITouch *> *)t withEvent:(UIEvent *)ev {
      if ([self ak_consumeBatterySaverInput:@"touch"]) return;
      [_batterySaver setHeld:YES reason:@"touch"];
-     // iPad touch: a finger on a TouchPlay button is the button's; only the others go on.
+@@ -1088,6 +1160,7 @@ static BOOL AKIsFinger(NSSet<UITouch *> *t) { return t.anyObject.type == UITouch
      if (_touchAreas && !(t = [_touchAreas unclaimedTouches:t phase:UITouchPhaseBegan]).count) return;
      if ([self handleTrackpadTouches:t event:ev]) return;
+     if ([self rawPointerOwns:t]) return;
 +    if (_touchAreas.contract && !(t = [self touchesOutsideEdgeZone:t]).count) return;
      BOOL r = AKIsRight(ev);
      if (!r && AKMobileInterface() && AKIsFinger(t) && ![self usesRelativeMouse]) {
          if ([self directGestureActive] || t.count > 1) { [self beginDirectMulti]; return; }
-@@ -817,7 +890,9 @@
+@@ -1100,7 +1173,9 @@ static BOOL AKIsFinger(NSSet<UITouch *> *t) { return t.anyObject.type == UITouch
          [self postMouse:NSEventTypeMouseMoved at:_last button:0];
          [self cancelDirectHold];
          __weak AKHostView *weakSelf = self;
@@ -167,7 +170,7 @@
              (void)timer; [weakSelf directHoldFired];
          }];
          // The guest's own loop runs the default mode; common modes include it.
-@@ -838,8 +913,9 @@
+@@ -1128,8 +1203,9 @@ static BOOL AKIsFinger(NSSet<UITouch *> *t) { return t.anyObject.type == UITouch
          if (_directPending || _directHeld) {
              if (hypot(point.x - _directStart.x, point.y - _directStart.y) < AKDirectSlop) return;
              [self cancelDirectHold];
@@ -179,7 +182,7 @@
              [self postMouse:turn ? NSEventTypeRightMouseDown : NSEventTypeLeftMouseDown at:_directStart button:turn ? 1 : 0];
          }
          if (CGPointEqualToPoint(point, _last)) return;
-@@ -867,8 +943,10 @@
+@@ -1159,8 +1235,10 @@ static BOOL AKIsFinger(NSSet<UITouch *> *t) { return t.anyObject.type == UITouch
              CGPoint point = [_directTouch locationInView:self];
              if (_directPending) {
                  _directPending = NO;

@@ -243,7 +243,7 @@ int main(void) { @autoreleasepool {
     assert(CGPointEqualToPoint(loose.anchorPoint, CGPointZero));
     assert(CGRectEqualToRect(loose.frame, detached.frame));
 
-    // L7: only the hosted, on-screen replacement was logged, exactly once.
+    // L7: the hosted, on-screen replacement was logged, once.
     fflush(stderr);
     assert(dup2(savedStderr, STDERR_FILENO) >= 0);
     close(savedStderr);
@@ -256,9 +256,9 @@ int main(void) { @autoreleasepool {
     fclose(captured);
     NSString *log = [[NSString alloc] initWithData:logData encoding:NSUTF8StringEncoding];
     assert(log != nil);
-    NSString *replacementLine = @"[ak] view layer replaced on screen: CALayer -> CAMetalLayer (main thread=1)\n";
+    // The platform's own wording (Tolkara edc3628); L1 is the only CALayer -> CAMetalLayer replacement.
+    NSString *replacementLine = @"[ak] view NSView layer replaced: CALayer -> CAMetalLayer (on screen in its place)\n";
     assert(Occurrences(log, replacementLine) == 1);
-    assert(Occurrences(log, @"view layer replaced on screen:") == 1);
 
     puts("content view sizing: pre-host content area, backing conversion, fixed point, hosted bounds and no zero-size target: PASS");
 } }

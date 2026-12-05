@@ -301,9 +301,7 @@ index a38fd8e..5c64515 100644
          _softwareCursor=[NSProcessInfo.processInfo.arguments containsObject:@"--software-cursor"];
          AKLog(@"cursor presentation=%@",_softwareCursor?@"software overlay":@"native iPad pointer");
          _rawPointer=!AKPointerAccelerationEnabled(); _rawSpeed=AKPointerSpeed();
-@@ -480,107 +476,25 @@ static BOOL AKMobileInterface(void) {
-     AKGamepadLayout *layout = [[AKGamepadLayout alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
-     _performanceOverlay.hidden = !layout.performanceOverlayEnabled;
+@@ -482,105 +478,23 @@ static BOOL AKMobileInterface(void) {
  }
 +// The layer's controls (wolkaraforever/Touch/TouchControls.m) replace the platform's: a toolbar
 +// over the game, which places itself and reads the touches that land on this view. They have

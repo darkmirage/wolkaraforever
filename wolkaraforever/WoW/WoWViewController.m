@@ -5,6 +5,7 @@
 #import "BattleNetSession.h"
 #import "AddonManager.h"
 #import "../Voice/VoiceViewController.h"
+#import "../Voice/VoiceTestViewController.h"
 #import "../Voice/ControllerTouchpadViewController.h"
 #import "../App/WolkaraForeverLog.h"
 #import "../App/WolkaraForeverTheme.h"
@@ -13,6 +14,8 @@
 #import "DeviceProfile.h"
 #import "DownloadStatus.h"
 #import "ForeverUI.h"
+#import "BatterySaverOptionsViewController.h"
+#import "AddonDiagnosticsViewController.h"
 #import "Updater.h"
 #import "../App/LaunchProgressView.h"
 #import "../Controller/ControllerInspector.h"
@@ -20,12 +23,16 @@
 // The interface-mode rule, from its one definition: the overlay puts this same source in this
 // target, so the launcher and the guest cannot disagree about what "auto" means.
 #import "InterfaceMode.h"
+// Battery Saver's stored choice and the rule that turns it into a frame rate. The same source
+// is compiled into the Metal and AppKit adapters, so the submenu and the cap cannot disagree.
+#import "BatterySaverPolicy.h"
 // The arrangement the on-screen controls read, as data: the same functions the adapter uses, so
 // a choice made here is what the next guest starts with.
 #import "LayoutStore.h"
 // The game's sound without iOS's HAL: the switch's key, from the one header both audio adapters read it with.
 #import "AKAudioModel.h"
 #import <GameController/GameController.h>
+#import <LocalAuthentication/LocalAuthentication.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static UIColor *Gold(void) { return [UIColor colorWithRed:0.88 green:0.73 blue:0.43 alpha:1]; }
@@ -38,7 +45,7 @@ static UIColor *Muted(void) { return [UIColor colorWithRed:0.66 green:0.72 blue:
 // is the same row in the same language.
 static NSString *TKWoWLocaleName(NSString *locale) {
     static NSArray<NSString *> *known; static dispatch_once_t once;
-    dispatch_once(&once, ^{ known = @[@"enUS", @"frFR", @"esES", @"deDE"]; });
+    dispatch_once(&once, ^{ known = @[@"enUS", @"frFR", @"esES", @"deDE", @"zhCN"]; });
     return WKLocalized([@"locale." stringByAppendingString:[known containsObject:locale] ? locale : @"enUS"]);
 }
 // No saved choice yet: start from the language the installed game is already in (a copy
@@ -46,7 +53,7 @@ static NSString *TKWoWLocaleName(NSString *locale) {
 // English. Starting from English would make the first check plan an English download
 // over a French or German installation.
 static NSString *TKWoWDefaultLocale(NSDictionary *product) {
-    NSArray<NSString *> *supported=@[@"enUS", @"frFR", @"esES", @"deDE"];
+    NSArray<NSString *> *supported=@[@"enUS", @"frFR", @"esES", @"deDE", @"zhCN"];
     NSString *documents=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *folder=[product[@"folder"] isKindOfClass:NSString.class] ? product[@"folder"] : nil;
     if (documents.length && folder.length) {
@@ -66,13 +73,14 @@ static NSString *TKWoWDefaultLocale(NSDictionary *product) {
         if ([primary isEqual:@"fr"]) return @"frFR";
         if ([primary isEqual:@"de"]) return @"deDE";
         if ([primary isEqual:@"es"]) return @"esES";
+        if ([primary isEqual:@"zh"]) return @"zhCN";
         if ([primary isEqual:@"en"]) return @"enUS";
     }
     return @"enUS";
 }
 static NSString *TKWoWRegionName(NSString *region) {
     static NSArray<NSString *> *known; static dispatch_once_t once;
-    dispatch_once(&once, ^{ known = @[@"eu", @"us", @"kr", @"tw"]; });
+    dispatch_once(&once, ^{ known = @[@"eu", @"us", @"kr", @"tw", @"cn"]; });
     return WKLocalized([@"region." stringByAppendingString:[known containsObject:region] ? region : @"eu"]);
 }
 static UILabel *Label(CGFloat size, UIFontWeight weight, UIColor *color) {
@@ -94,12 +102,6 @@ static dispatch_queue_t TKForeverUIQueue(void) {
     dispatch_once(&once, ^{ queue=dispatch_queue_create("org.tolkara.forever-ui", DISPATCH_QUEUE_SERIAL); });
     return queue;
 }
-// The touch layout store's key and change notification, by value. The Touch
-// module owns both, but WoW must not import it: the layer gate keeps these
-// modules apart. Writing the dictionary read-modify-write is what preserves the
-// layout's own values, which the store then reads back unchanged.
-static NSString *const TKForeverLayoutKey = @"WolkaraForeverTouchLayoutV1";
-static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidChange";
 
 
 // A settings row that reads as a switch, not as a command: the words stay the
@@ -249,7 +251,7 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     // A Forever UI file operation is running (backup, reset, restore, gamepad).
     // The rows are disabled while it runs and every handler rechecks it.
     BOOL _uiOperation, _gamepadChangePending;
-    BOOL _gamepadEnabled, _overlayEnabled;
+    BOOL _gamepadEnabled;
     // The game files are read once, when the launcher first appears. Not on every
     // appearance: leaving a popup used to send us straight back to the network.
     BOOL _checkedThisLaunch;
@@ -272,15 +274,15 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     UIStackView *_gridRow1, *_gridRow2, *_gridRow3, *_topRow;
     UILabel *_stateLabel, *_detailLabel, *_versionLabel;
     UIButton *_editionButton, *_preferencesButton, *_languageButton, *_browserLoginButton, *_addonsButton, *_addonsDirectoryButton,
-        *_voiceButton, *_touchpadButton, *_permissionsButton, *_primaryButton,
+        *_voiceButton, *_voiceTestButton, *_touchpadButton, *_permissionsButton, *_primaryButton,
         *_macEverButton, *_backupButton, *_resetButton, *_restoreButton, *_settingsFolderButton,
-        *_renderProfileButton, *_deviceProfileButton, *_interfaceModeButton,
+        *_renderProfileButton, *_deviceProfileButton, *_batterySaverButton, *_interfaceModeButton,
         *_addonsBackupButton, *_addonsRestoreButton,
         *_layoutCreateButton, *_layoutRestoreButton, *_layoutBackupButton;
     // The section headings, by their box's identifier, so a language change can rewrite
     // them where they were made instead of rebuilding the page.
     NSMutableDictionary<NSString *, UILabel *> *_headings;
-    TKWoWSwitchRow *_gamepadRow, *_overlayRow, *_soundRow;
+    TKWoWSwitchRow *_gamepadRow, *_batterySaverModeRow;
     UIButton *_interfaceSetupButton;
     // Set while the layout-import picker is up, so a document chosen there is read as a layout
     // backup and never mistaken for the UI restore's snapshot.
@@ -301,7 +303,7 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     _product=TKWoWProducts()[0];
     for (NSDictionary *p in TKWoWProducts()) if ([p[@"id"] isEqual:[defaults stringForKey:@"WoWProduct"]]) _product=p;
     _region=[defaults stringForKey:@"WoWRegion"]?:@"eu";
-    if (![@[@"eu",@"us",@"kr",@"tw"] containsObject:_region]) _region=@"eu";
+    if (![@[@"eu",@"us",@"kr",@"tw",@"cn"] containsObject:_region]) _region=@"eu";
     _locale=[defaults stringForKey:@"WoWLocale"]?:TKWoWDefaultLocale(_product);
     if (![@[@"enUS",@"frFR",@"esES",@"deDE"] containsObject:_locale]) _locale=@"enUS";
     return self;
@@ -427,6 +429,11 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     _refreshItem.accessibilityIdentifier=@"wow.refresh";
     self.navigationItem.leftBarButtonItem=_refreshItem;
 
+    // Battery-saving sound is no longer a choice. It is a performance fix - the game's own
+    // mixer instead of iOS's Bluetooth audio HAL, which took a quarter of a core - so it is on
+    // for every launch, including one that switched it off while it was still a row.
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:AKAudioAvoidHALDefaultsKey];
+
     // Identity and the play surface share the top of the page; the four
     // sections sit in boxes underneath both, so the whole page fits without
     // scrolling on an iPad instead of a column that has to be scrolled.
@@ -457,21 +464,23 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     // action - and it is the only place those switches can be changed.
     _permissionsButton=[self button:@"wow.permissions" action:@selector(openPermissions)];
     _voiceButton=[self button:@"wow.voice" action:@selector(manageVoice)];
+    _voiceTestButton=[self button:@"wow.voice.test" action:@selector(testVoice)];
     _touchpadButton=[self button:@"wow.touchpad" action:@selector(configureTouchpad)];
     _backupButton=[self button:@"wow.performance.backup" action:@selector(backupUI)];
     _resetButton=[self button:@"wow.performance.reset" action:@selector(resetGraphics)];
     _restoreButton=[self button:@"wow.performance.restore" action:@selector(restoreUI)];
     _gamepadRow=[[TKWoWSwitchRow alloc] initWithTitle:@"" identifier:@"wow.performance.gamepad"
         target:self action:@selector(gamepadChanged:)];
-    _overlayRow=[[TKWoWSwitchRow alloc] initWithTitle:@"" identifier:@"wow.performance.overlay"
-        target:self action:@selector(overlayChanged:)];
+    // Battery Saver is one switch and one page. The switch is the decision - off is full
+    // performance, and nothing in the options is installed - while the page keeps the two
+    // choices that only matter when it is on. The page is reachable either way: the choices are
+    // remembered on their own, and setting them up is not something that should require the
+    // feature to be on first. Both apply to the *next* launch.
+    _batterySaverModeRow=[[TKWoWSwitchRow alloc] initWithTitle:@"" identifier:@"wow.performance.batterySaverMode"
+        target:self action:@selector(batterySaverModeChanged:)];
+    _batterySaverButton=[self button:@"wow.performance.batterySaver" action:@selector(openBatterySaverOptions)];
     _renderProfileButton=[self button:@"wow.performance.renderProfile" action:@selector(chooseRenderProfile)];
     _deviceProfileButton=[self button:@"wow.performance.deviceProfile" action:@selector(chooseDeviceProfile)];
-    // Battery-saving sound (patch 0065): the game's sound without iOS's HAL, whose Bluetooth plug-in took a quarter of a
-    // core on the iPad. On by default; off is the old path, for audio problems. Both audio adapters read it at the game's
-    // first sound call (AKAudioModel.h).
-    _soundRow=[[TKWoWSwitchRow alloc] initWithTitle:@"" identifier:@"wow.performance.audioAvoidHAL"
-        target:self action:@selector(soundPathChanged:)];
     _settingsFolderButton=[self button:@"wow.performance.settingsFolder" action:@selector(openSettingsFolder)];
     // The interface this launcher drives. One setting, one row: it writes the single key the
     // guest reads and never touches an installed package.
@@ -495,9 +504,9 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     UIView *addonsBox=[self sectionBoxWithIdentifier:@"wow.box.addons"
         rows:@[_addonsButton,_addonsDirectoryButton,_addonsBackupButton,_addonsRestoreButton]];
     UIView *voiceBox=[self sectionBoxWithIdentifier:@"wow.box.voice"
-        rows:@[_permissionsButton,_voiceButton,_touchpadButton]];
+        rows:@[_permissionsButton,_voiceButton,_touchpadButton,_voiceTestButton]];
     UIView *profileBox=[self sectionBoxWithIdentifier:@"wow.box.profile"
-        rows:@[_deviceProfileButton,_renderProfileButton,_soundRow,_overlayRow]];
+        rows:@[_deviceProfileButton,_renderProfileButton,_batterySaverModeRow,_batterySaverButton]];
     // The gamepad switch is the first decision in the UI card: it changes whether the game
     // exposes its controller interface. Backup precedes Restore because restore replaces data.
     UIView *performanceBox=[self sectionBoxWithIdentifier:@"wow.box.performance"
@@ -628,8 +637,17 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
             [self configureButton:_renderProfileButton title:title filled:NO];
     }
 }
+// Two consecutive unclean iPad touch starts return the picker to iPadOS and show one notice.
+- (void)presentTouchFallbackIfNeeded {
+    if (_starting || _running || _sessionUsed) return;
+    if (!AKTouchCrashGuardApplyFallback()) return;
+    WKLog("ui", @"interface mode: two unclean iPad touch starts; back to iPadOS");
+    [self render];
+    [self presentMessage:WKLocalized(@"touch.fallback.title") message:WKLocalized(@"touch.fallback.message")];
+}
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    [self presentTouchFallbackIfNeeded];
     if (_resumeCheck) { [self resumeCheckIfVisible]; return; }
     // Once per launch, and not again. This used to run on every appearance, so
     // closing the add-on or the voice popup sent the launcher back for a full
@@ -829,6 +847,11 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     _useSavedPassword=NO;
     if (!savedPassword && [NSUserDefaults.standardUserDefaults boolForKey:@"WoWBrowserLogin"] &&
         [app.profile isEqual:@"wow-forever"] && ![TKBattleNetSession isReady]) {
+        if ([TKBattleNetBrowser hasKeptSession]) {
+            WKLog("battle-login", @"Play requested: unlocking the kept sign-in");
+            [self signInFromKeptSession];
+            return;
+        }
         WKLog("battle-login", @"Play requested: opening experimental sign-in");
         [self browserSignIn];
         return;
@@ -900,8 +923,7 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     _headings[@"wow.box.performance"].text=WKLocalized(@"home.box.performance").uppercaseString;
     _headings[@"wow.box.launcherManager"].text=WKLocalized(@"home.box.launcherManager").uppercaseString;
     [_gamepadRow applyTitle:WKLocalized(@"home.performance.gamepad")];
-    [_overlayRow applyTitle:WKLocalized(@"home.performance.overlay")];
-    [_soundRow applyTitle:WKLocalized(@"home.performance.audioAvoidHAL")];
+    [_batterySaverModeRow applyTitle:WKLocalized(@"home.performance.batterySaverMode")];
     _browserLoginButton.accessibilityLabel=WKLocalized(@"login.row");
     [_diagnosticsButton setTitle:WKLocalized(@"home.diagnostics") forState:UIControlStateNormal];
     _updatesLabel.text=WKLocalized(@"home.updates.note");
@@ -1021,6 +1043,11 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     [self configureButton:_touchpadButton title:WKLocalized(@"home.touchpad.configuration") filled:NO];
     _touchpadButton.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeading;
     _touchpadButton.enabled=_voiceButton.enabled;
+    // The same mapping, exercised end to end: a box the transcript lands in, driven by the
+    // button the user mapped, so dictation can be tried without starting the game.
+    [self configureButton:_voiceTestButton title:WKLocalized(@"home.voice.test") filled:NO];
+    _voiceTestButton.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeading;
+    _voiceTestButton.enabled=_voiceButton.enabled;
     [self configureButton:_permissionsButton title:WKLocalized(@"home.permissions") filled:NO];
     _permissionsButton.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeading;
     // Navigation to Settings is available whenever the page is usable; a
@@ -1033,12 +1060,17 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     // WolkaraForever runtime feature and follows the launcher's non-busy rule.
     NSString *foreverDirectory=[self foreverWorkingDirectory];
     BOOL foreverReady=foreverDirectory && !_busy && !_starting && !_running && !_sessionUsed && !_uiOperation;
-    // Do not redraw the switch back to its old Config.wtf value while its write is in flight.
-    // That made a successful tap visibly undo itself, despite the later write succeeding.
-    if (!_gamepadChangePending)
-        _gamepadEnabled=foreverDirectory?[TKForeverUI gamepadEnabledInWorkingDirectory:foreverDirectory]:NO;
-    NSDictionary *layout=[NSUserDefaults.standardUserDefaults objectForKey:TKForeverLayoutKey];
-    _overlayEnabled=[layout isKindOfClass:NSDictionary.class] && [layout[@"performanceOverlayEnabled"] boolValue];
+    // The switch shows the launcher's own stored choice, not the client's file: the game
+    // rewrites Config.wtf when it exits, so reading the row back from it lost the choice the
+    // person had just made. An installation that enabled this before the key existed adopts
+    // what its file already says, once.
+    if (!_gamepadChangePending) {
+        NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+        if (foreverDirectory && [defaults objectForKey:TKForeverUIGamepadDefaultsKey]==nil &&
+            [TKForeverUI gamepadEnabledInWorkingDirectory:foreverDirectory])
+            [TKForeverUI setStoredGamepadUI:YES];
+        _gamepadEnabled=foreverDirectory?[TKForeverUI storedGamepadUI]:NO;
+    }
     for (UIButton *button in @[_backupButton,_resetButton,_restoreButton,_settingsFolderButton]) {
         button.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeading;
         button.enabled=foreverReady;
@@ -1075,8 +1107,6 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     // the state.
     _gamepadRow.enabled=foreverReady;
     _gamepadRow.toggle.on=_gamepadEnabled;
-    _overlayRow.enabled=!_busy && !_starting && !_running && !_sessionUsed;
-    _overlayRow.toggle.on=_overlayEnabled;
     // The profile card. None of these rows read or write the game's files: they are Forever's
     // own render scale, which is why they are their own card beside the game-file tools.
     BOOL preferencesIdle=!_busy && !_starting && !_running && !_sessionUsed;
@@ -1089,8 +1119,16 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     [self configureButton:_renderProfileButton title:WKLocalizedFormat(@"home.performance.renderProfile",[self renderProfileDescription]) filled:NO];
     _renderProfileButton.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeading;
     _renderProfileButton.enabled=preferencesIdle;
-    _soundRow.enabled=preferencesIdle;
-    _soundRow.toggle.on=AKAudioAvoidHALIn(NSUserDefaults.standardUserDefaults);
+    // Battery Saver Mode is one switch, and the options behind it are a page of their own. The
+    // page is never closed by the switch: the choices it holds are remembered either way. Both
+    // follow the page's idle rule - a decision about how the next session is paced is not taken
+    // while this one is starting or running.
+    _batterySaverModeRow.enabled=preferencesIdle;
+    _batterySaverModeRow.toggle.on=AKBatterySaverStoredEnabled();
+    [self configureButton:_batterySaverButton
+        title:WKLocalized(@"home.performance.batterySaverOptions") filled:NO];
+    _batterySaverButton.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeading;
+    _batterySaverButton.enabled=preferencesIdle;
     _editionButton.enabled=!_busy && !_starting && !_running && !_sessionUsed;
     _preferencesButton.enabled=_editionButton.enabled;
     _languageButton.enabled=_editionButton.enabled;
@@ -1214,8 +1252,9 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     _refreshItem.enabled=!_busy && !_sessionUsed && !_starting && !_running;
     for (UIButton *button in @[_editionButton,_preferencesButton,_addonsButton,_macEverButton,_addonsDirectoryButton,
                                 _addonsBackupButton,_addonsRestoreButton,
-                                _permissionsButton,_voiceButton,_touchpadButton,_backupButton,_resetButton,
+                                _permissionsButton,_voiceButton,_voiceTestButton,_touchpadButton,_backupButton,_resetButton,
                                 _restoreButton,_settingsFolderButton,_interfaceModeButton,
+                                _batterySaverButton,
                                 _layoutCreateButton,_interfaceSetupButton,_layoutRestoreButton,_layoutBackupButton])
         [self stylePlainButton:button];
     [self stylePrimaryButton];
@@ -1273,22 +1312,37 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
 // picker and the offer that follows the first German selection - come through here, so the
 // validated locale writer and the update gate are the same in both.
 - (void)setGameLocale:(NSString *)value {
-    _locale=value;
     NSString *directory=[self foreverWorkingDirectory];
     if (directory) {
         NSError *error=nil;
-        if (![TKForeverUI setLocale:value inWorkingDirectory:directory error:&error])
+        if (![TKForeverUI setLocale:value inWorkingDirectory:directory error:&error]) {
             WKLog("ui", @"language: unable to update Forever locale: %@", error.localizedDescription?:@"unknown reason");
+            return;
+        }
     }
+    _locale=value;
     [NSUserDefaults.standardUserDefaults setObject:value forKey:@"WoWLocale"];
+    [self refresh];
+}
+- (void)setGameRegion:(NSString *)value {
+    NSString *directory=[self foreverWorkingDirectory];
+    if (directory) {
+        NSError *error=nil;
+        if (![TKForeverUI setRegion:value inWorkingDirectory:directory error:&error]) {
+            WKLog("ui", @"region: unable to update Forever portal: %@", error.localizedDescription?:@"unknown reason");
+            return;
+        }
+    }
+    _region=value;
+    [NSUserDefaults.standardUserDefaults setObject:value forKey:@"WoWRegion"];
     [self refresh];
 }
 - (void)choosePreference:(BOOL)region {
     UIAlertController *sheet=[UIAlertController alertControllerWithTitle:region?WKLocalized(@"home.preferences.region"):WKLocalized(@"home.preferences.downloadLanguage") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
-    NSArray *values=region?@[@"eu",@"us",@"kr",@"tw"]:@[@"enUS",@"frFR",@"esES",@"deDE"];
+    NSArray *values=region?@[@"eu",@"us",@"kr",@"tw",@"cn"]:@[@"enUS",@"frFR",@"esES",@"deDE",@"zhCN"];
     for (NSString *value in values) [sheet addAction:[UIAlertAction actionWithTitle:region?TKWoWRegionName(value):TKWoWLocaleName(value) style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         (void)action;
-        if (region) { self->_region=value; [NSUserDefaults.standardUserDefaults setObject:value forKey:@"WoWRegion"]; [self refresh]; }
+        if (region) [self setGameRegion:value];
         else [self setGameLocale:value];
     }]];
     [self presentSheet:sheet anchor:_preferencesButton];
@@ -1364,13 +1418,21 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
         [sheet addAction:[UIAlertAction actionWithTitle:WKLocalized(@"login.disable") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
             [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"WoWBrowserLogin"];
             WKLog("battle-login", @"experimental login disabled");
-            // The password was kept for this feature; it goes with it.
+            // The password and the kept session were kept for this feature; they go with it.
             [TKBattleNetSavedPassword forget];
+            [TKBattleNetBrowser setStaySignedIn:NO completion:^{}];
             [self clearBrowserLoginDataWithMessage:YES];
         }]];
     } else {
         [sheet addAction:[UIAlertAction actionWithTitle:WKLocalized(@"login.enable") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
             [self enableBrowserLogin];
+        }]];
+    }
+    if (enabled) {
+        BOOL stay=[TKBattleNetBrowser staySignedIn];
+        [sheet addAction:[UIAlertAction actionWithTitle:WKLocalized(stay ? @"login.stay.turnOff" : @"login.stay.turnOn")
+            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            if (stay) [self turnOffStaySignedIn]; else [self confirmStaySignedIn];
         }]];
     }
     if (saved) {
@@ -1383,6 +1445,116 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
         [self clearBrowserLoginDataWithMessage:YES];
     }]];
     [self presentSheet:sheet anchor:_browserLoginButton];
+}
+- (void)confirmStaySignedIn {
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:WKLocalized(@"login.stay.title")
+        message:WKLocalized(@"login.stay.message") preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:WKLocalized(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:WKLocalized(@"login.stay.confirm") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        if (![self browserLoginAllowed]) return;
+        [TKBattleNetBrowser setStaySignedIn:YES completion:^{ [self render]; }];
+    }]];
+    [self presentSheet:alert anchor:_browserLoginButton];
+}
+- (void)turnOffStaySignedIn {
+    if (![self browserLoginAllowed]) return;
+    [TKBattleNetBrowser setStaySignedIn:NO completion:^{
+        [self render];
+        [self presentMessage:WKLocalized(@"login.stay.off.title") message:WKLocalized(@"login.stay.off.message")];
+    }];
+}
+// Every Play with a kept session asks for Face ID (or the passcode) first. Without it the game is
+// not started: the kept session is only ever used by the person who can unlock this device.
+- (void)signInFromKeptSession {
+    if (self.presentedViewController || ![self browserLoginAllowed] ||
+        _installation.state!=TKWoWInstallationReady || ![_installation.app.profile isEqual:@"wow-forever"]) return;
+    _browserSignInPresented=YES;
+    [self render];
+    NSUInteger generation=_generation;
+    LAContext *context=[LAContext new];
+    __weak typeof(self) weakSelf=self;
+    [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:WKLocalized(@"login.stay.reason")
+        reply:^(BOOL success, __unused NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) self=weakSelf;
+            if (!self) return;
+            if (!success) {
+                self->_browserSignInPresented=NO;
+                WKLog("battle-login", @"kept sign-in not unlocked: game not started");
+                [self render];
+                return;
+            }
+            WKLog("battle-login", @"kept sign-in unlocked");
+            // The Face ID sheet makes the app inactive, and its answer can arrive before the app is
+            // active again: wait for that, rather than reading "not in front" as a reason to stop.
+            [self afterBecomingActive:^{
+                self->_browserSignInPresented=NO;
+                if (generation!=self->_generation || !self.view.window ||
+                    self.navigationController.topViewController!=self) {
+                    WKLog("battle-login", @"kept sign-in not used: the home page changed meanwhile");
+                    [self render];
+                    return;
+                }
+                [self silentSignIn];
+            }];
+        });
+    }];
+}
+// Runs once the app is active again, or after ten seconds if it never becomes active.
+- (void)afterBecomingActive:(void (^)(void))block {
+    if (UIApplication.sharedApplication.applicationState==UIApplicationStateActive) { block(); return; }
+    __block id observer=nil;
+    __block BOOL done=NO;
+    void (^once)(void)=^{
+        if (done) return;
+        done=YES;
+        if (observer) [NSNotificationCenter.defaultCenter removeObserver:observer];
+        observer=nil;
+        block();
+    };
+    observer=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+        // The page's own became-active handling runs first, so its state is current.
+        dispatch_async(dispatch_get_main_queue(), once);
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_SEC), dispatch_get_main_queue(), once);
+}
+- (void)silentSignIn {
+    if (self.presentedViewController || ![self browserLoginAllowed] ||
+        _installation.state!=TKWoWInstallationReady || ![_installation.app.profile isEqual:@"wow-forever"]) {
+        WKLog("battle-login", @"kept sign-in not used: the launcher is busy or not ready");
+        [self render];
+        return;
+    }
+    WKLog("battle-login", @"asking the kept session for a launch ticket");
+    _browserSignInPresented=YES;
+    [TKBattleNetSession clear];
+    NSUInteger generation=_generation;
+    TKBattleNetBrowser *browser=[[TKBattleNetBrowser alloc] initWithRegion:_region locale:_locale silent:YES];
+    __weak typeof(self) weakSelf=self;
+    browser.completion=^(BOOL received) {
+        typeof(self) self=weakSelf;
+        if (!self) return;
+        self->_browserSignInPresented=NO;
+        if (generation!=self->_generation || ![self inFront] || !self.view.window ||
+            self.navigationController.topViewController!=self) {
+            WKLog("battle-login", @"kept sign-in result not used: the app or page changed meanwhile");
+            [self render];
+            return;
+        }
+        if (received) { [self primaryAction]; return; }
+        // Battle.net ended the session or asked for something: the normal, visible sign-in.
+        WKLog("battle-login", @"kept sign-in gave no result: opening experimental sign-in");
+        [self browserSignIn];
+    };
+    // Never shown: the page loads off screen, and only a ticket from it is used.
+    [self addChildViewController:browser];
+    browser.view.frame=CGRectMake(0, 0, 1, 1);
+    browser.view.alpha=0;
+    browser.view.userInteractionEnabled=NO;
+    browser.view.accessibilityElementsHidden=YES;
+    [self.view addSubview:browser.view];
+    [browser didMoveToParentViewController:self];
 }
 - (void)browserSignIn {
     if (self.presentedViewController || ![self browserLoginAllowed] ||
@@ -1419,19 +1591,17 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     [sheet addAction:[UIAlertAction actionWithTitle:WKLocalized(networkHealth?@"home.settings.networkHealthOff":@"home.settings.networkHealthOn") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
         NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
         [defaults setBool:!networkHealth forKey:@"WolkaraForever.NetworkHealth.NextLaunch"];
+        // The arming is a decision about the next launch, and the counters it records only exist
+        // during that session: without this line, "I asked for a health run" and "the run
+        // recorded nothing" look the same afterwards.
+        WKLog("network", @"health counters %@ for the next launch", networkHealth?@"disarmed":@"armed");
         if(!networkHealth) [self presentMessage:WKLocalized(@"home.settings.networkHealth.title") message:WKLocalized(@"home.settings.networkHealth.message")];
     }]];
-    // Input diagnostics: the one switch that lets the controller inspector write anything at
-    // all during play. Off by default, stored, and off again after the next launch unless the
-    // user leaves it on - which is what makes "no controller-inspector event-log growth during
-    // ordinary play" a measurable statement rather than a hope.
-    BOOL inputDiagnostics=AKControllerInspector.shared.diagnosticsEnabled;
-    [sheet addAction:[UIAlertAction actionWithTitle:(inputDiagnostics?WKLocalized(@"home.settings.inputDiagnosticsOff"):WKLocalized(@"home.settings.inputDiagnosticsOn"))
-        style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        (void)a;
-        AKControllerInspector.shared.diagnosticsEnabled=!inputDiagnostics;
-        [AKInputRouter.shared refreshInterest];
-        [AKControllerInspector.shared showPanel:!inputDiagnostics];
+    // Diagnostics live on their own page. A development switch at the Settings root was one tap
+    // from a sheet that also offers Repair; the page says what is recorded, what it costs while
+    // it is off, how long it is kept, and where it can be read.
+    [sheet addAction:[UIAlertAction actionWithTitle:WKLocalized(@"home.settings.addonDiagnostics") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        (void)a; [self addonDiagnostics];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:WKLocalized(@"home.settings.about") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         (void)a; [self about];
@@ -1448,10 +1618,31 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
 - (void)settings {
     [self presentSheet:[self settingsSheet] anchor:nil];
 }
+// The diagnostics switches, on a page of their own. The add-on switch is read and written by the
+// hub log itself; the input switch is the controller inspector's, and the page calls back here
+// because the inspector and the input router belong to adapters this page does not import.
+- (void)addonDiagnostics {
+    TKAddonDiagnosticsViewController *page=[[TKAddonDiagnosticsViewController alloc]
+        initWithInputDiagnosticsOn:AKControllerInspector.shared.diagnosticsEnabled];
+    __weak typeof(self) weakSelf=self;
+    page.inputDiagnosticsChanged=^(BOOL enabled) {
+        typeof(self) self=weakSelf; if(!self) return;
+        AKControllerInspector.shared.diagnosticsEnabled=enabled;
+        WKLog("ui", @"input diagnostics: %@", enabled?@"on":@"off");
+        [AKInputRouter.shared refreshInterest];
+        [AKControllerInspector.shared showPanel:enabled];
+    };
+    [self presentPage:page];
+}
 // Everything about dictation lives on its own screen: the button, the mode, its
 // test page, and what happens to the words afterwards.
 - (void)manageVoice {
     [self presentPage:[AKVoiceViewController new]];
+}
+// The same settings, exercised: a box the transcript lands in, driven by the button the user
+// mapped, so it can be tried without starting the game.
+- (void)testVoice {
+    [self presentPage:[AKVoiceTestViewController new]];
 }
 - (void)configureTouchpad {
     [self presentPage:[AKControllerTouchpadViewController new]];
@@ -1692,7 +1883,7 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
     __weak TKWoWViewController *weakSelf=self;
     dispatch_async(TKForeverUIQueue(), ^{
         NSError *error=nil;
-        BOOL stored=[TKForeverUI setGamepad:want inWorkingDirectory:directory error:&error];
+        BOOL stored=[TKForeverUI setGamepadUI:want inWorkingDirectory:directory error:&error];
         dispatch_async(dispatch_get_main_queue(), ^{
             TKWoWViewController *self=weakSelf; if(!self) return;
             self->_gamepadChangePending=NO;
@@ -1710,28 +1901,29 @@ static NSNotificationName const TKForeverLayoutDidChange = @"AKGamepadLayoutDidC
         });
     });
 }
-// The HUD preference lives in the touch layout store. Read-modify-write keeps
-// every existing value (opacity, scales, haptics, positions) and the change
-// notification is what the in-game settings page and the host view listen to.
-- (void)overlayChanged:(UISwitch *)sender {
-    if (_busy || _starting) { sender.on=!_overlayEnabled; return; }
-    BOOL enabled=sender.on;
-    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-    id stored=[defaults objectForKey:TKForeverLayoutKey];
-    NSMutableDictionary *layout=[stored isKindOfClass:NSDictionary.class]?[stored mutableCopy]:[NSMutableDictionary new];
-    layout[@"performanceOverlayEnabled"]=@(enabled);
-    [defaults setObject:layout forKey:TKForeverLayoutKey];
-    [NSNotificationCenter.defaultCenter postNotificationName:TKForeverLayoutDidChange object:defaults];
-    WKLog("ui", @"performance overlay: %@", enabled?@"enabled":@"disabled");
+#pragma mark - Battery Saver
+
+// One master switch, and the two choices it owns take effect at the next launch. A cap that
+// started the moment it was chosen would change the pacing of the session under the player's
+// hands, and the guest has already been given its pacing for this run.
+- (void)batterySaverModeChanged:(UISwitch *)sender {
+    if (_busy || _starting || _running || _sessionUsed) {
+        sender.on=AKBatterySaverStoredEnabled();
+        return;
+    }
+    AKBatterySaverSetEnabled(sender.on);
+    WKLog("ui", @"battery saver mode: %@", sender.on?@"on":@"off (full performance)");
     [self render];
 }
-// Battery-saving sound: one key, YES or NO, read by both audio adapters at the next game's first sound call.
-- (void)soundPathChanged:(UISwitch *)sender {
-    if (_busy || _starting || _running || _sessionUsed) { sender.on=AKAudioAvoidHALIn(NSUserDefaults.standardUserDefaults); return; }
-    [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:AKAudioAvoidHALDefaultsKey];
-    WKLog("ui", @"battery-saving sound: %@", sender.on?@"on (the HAL avoided)":@"off (iOS's HAL, the old path)");
-    [self render];
+// The choices are a page of their own, not a menu, and they are reachable whether the mode is on
+// or off: they are remembered on their own and are what the switch turns on.
+- (void)openBatterySaverOptions {
+    if (_busy || _starting || _running || _sessionUsed) return;
+    [self presentPage:[AKBatterySaverOptionsViewController new]];
 }
+// Battery-saving sound is no longer a switch on this page. It is a performance fix, not a
+// preference, so -viewDidLoad turns it on for every launch; the row that used to offer it had
+// only one sensible position left.
 // This is selected before starting Forever. The guest backing scale is fixed
 // when its display bridge loads, so changing it never tears down a live game.
 #pragma mark - Device profile and render profile
@@ -1857,6 +2049,7 @@ static NSString *TKRenderQualityTitle(TKDeviceProfile *profile, TKRenderQuality 
         :[@"✓ " stringByAppendingString:automaticTitle] style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action) {
         [self writeDeviceProfileOverride:nil quality:[self effectiveRenderQuality]];
+        WKLog("ui", @"device profile: automatic (%@)", actual.identifier);
         [self render];
     }]];
     for (TKDeviceProfile *profile in TKDeviceProfile.profiles) {
@@ -1869,6 +2062,10 @@ static NSString *TKRenderQualityTitle(TKDeviceProfile *profile, TKRenderQuality 
         [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault
             handler:^(__unused UIAlertAction *action) {
             [self writeDeviceProfileOverride:profile.identifier quality:[self effectiveRenderQuality]];
+            // The profile decides which render scales are offered, so a report that says "the
+            // page was slow" cannot be read without knowing which one was in force.
+            WKLog("ui", @"device profile: preview %@ (%@) over %@", profile.identifier,
+                  TKDeviceProfileSizeDescription(profile), actual.identifier);
             [self render];
             [self presentMessage:WKLocalized(@"home.profile.override.title")
                 message:WKLocalizedFormat(@"home.profile.override.message",profile.displayName,actualName)];
@@ -1967,9 +2164,10 @@ static NSString *TKRenderQualityTitle(TKDeviceProfile *profile, TKRenderQuality 
 }
 static NSString *InterfaceModeLabel(NSString *name) {    if ([name isEqual:AKInterfaceModeIPadOS]) return WKLocalized(@"home.launcher.interfaceMode.ipados");
     if ([name isEqual:AKInterfaceModeIOSDuo]) return WKLocalized(@"home.launcher.interfaceMode.iosduo");
+    if ([name isEqual:AKInterfaceModeIPadTouch]) return WKLocalized(@"home.launcher.interfaceMode.ipadtouch");
     return WKLocalized(@"home.launcher.interfaceMode.ios");
 }
-// Which interface this launcher drives: Automatic, iPadOS, iOS, or iOS on Duo. Automatic is the
+// Which interface this launcher drives: Automatic, iPadOS, iOS, iOS on Duo or iPad touch. Automatic is the
 // device's own answer and is labelled with what it resolves to. An explicit choice always wins.
 - (void)chooseInterfaceMode {
     if (_busy || _starting || _running || _sessionUsed) {
@@ -1985,7 +2183,8 @@ static NSString *InterfaceModeLabel(NSString *name) {    if ([name isEqual:AKInt
     NSArray<NSArray<NSString *> *> *choices=@[@[AKInterfaceModeAuto, automatic],
                                               @[AKInterfaceModeIPadOS, InterfaceModeLabel(AKInterfaceModeIPadOS)],
                                               @[AKInterfaceModeIOS, InterfaceModeLabel(AKInterfaceModeIOS)],
-                                              @[AKInterfaceModeIOSDuo, InterfaceModeLabel(AKInterfaceModeIOSDuo)]];
+                                              @[AKInterfaceModeIOSDuo, InterfaceModeLabel(AKInterfaceModeIOSDuo)],
+                                              @[AKInterfaceModeIPadTouch, InterfaceModeLabel(AKInterfaceModeIPadTouch)]];
     for (NSArray<NSString *> *choice in choices) {
         NSString *title=choice[1];
         if ([current isEqualToString:choice[0]]) title=[@"✓ " stringByAppendingString:title];
@@ -2000,6 +2199,7 @@ static NSString *InterfaceModeLabel(NSString *name) {    if ([name isEqual:AKInt
 // an installation, a disable, a removal or an update, and this path touches no package.
 - (void)applyInterfaceModeNamed:(NSString *)name {
     [NSUserDefaults.standardUserDefaults setObject:name forKey:AKInterfaceModeDefaultsKey];
+    if ([name isEqual:AKInterfaceModeIPadTouch]) [NSUserDefaults.standardUserDefaults removeObjectForKey:AKTouchCrashGuardDefaultsKey];
     WKLog("ui", @"interface mode: %@ (resolves to %@)", name, AKInterfaceModeName());
     [self render];
 }
@@ -2445,6 +2645,15 @@ static NSString *ElementLabel(NSString *element) {
 - (void)beginStartup {
     [self loadViewIfNeeded];
     [self prepareRenderProfileForStartup];
+    // The game rewrites its own Config.wtf when it exits, so a Gamepad UI choice made before
+    // the last session can be gone by now. The launcher's stored copy is the owner, and the
+    // file is put back immediately before every start, whichever launch path this is.
+    NSString *directory=[self foreverWorkingDirectory];
+    if (directory) {
+        NSError *error=nil;
+        if (![TKForeverUI applyStoredGamepadUIInWorkingDirectory:directory error:&error])
+            WKLog("ui", @"gamepad UI: not applied before start: %@", error.localizedDescription?:@"unknown reason");
+    }
     [self cancel]; _starting=YES; _running=NO; _startupFailure=nil;
     _detailLabel.text=WKLocalized(@"home.status.starting.detail");
     _diagnosticsButton.hidden=YES;

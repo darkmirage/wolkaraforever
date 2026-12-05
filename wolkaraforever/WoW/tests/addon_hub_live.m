@@ -132,6 +132,12 @@ BOOL TKAddonHubLiveRun(UIWindow *window, void (^capture)(NSString *name)) {
         liveKey = [NSProcessInfo.processInfo.environment[@"WK_LIVE_API_KEY"]
                    stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 
+        // The hub's log is off in the shipped default, which is the state a player has. This run
+        // turns it on so its privacy boundary can be read afterwards, and off again at the end.
+        LiveCheck(!TKAddonHubDiagnosticsEnabled(), @"add-on manager events are off by default");
+        TKAddonHubSetDiagnosticsEnabled(YES);
+        TKAddonHubLogFlush();
+
         // 1. The installation, with no game code in it.
         NSString *working = LiveBuildInstallation(documents);
         NSString *addons = [working stringByAppendingPathComponent:@"Interface/AddOns"];
@@ -359,7 +365,7 @@ BOOL TKAddonHubLiveRun(UIWindow *window, void (^capture)(NSString *name)) {
         {
             TKAddonBrowserHandoff *handoff = [TKAddonBrowserHandoff new];
             handoff.projectID = @61284;
-            handoff.projectSlug = @"details-damage-meter";
+            handoff.projectSlug = @"details";
             handoff.projectName = @"Details! Damage Meter";
             LiveCheck(handoff.projectURL != nil, @"a public project page is addressable");
             [page presentHandoff:handoff forRecord:nil];
@@ -372,19 +378,25 @@ BOOL TKAddonHubLiveRun(UIWindow *window, void (^capture)(NSString *name)) {
                 web = [browser valueForKey:@"_webView"];
                 return web != nil && web.URL != nil && !web.isLoading && web.title.length > 0;
             });
-            LiveCheck(web != nil && [web.URL.host hasSuffix:@"curseforge.com"] && web.title.length > 0,
-                      @"the in-app browser renders the real CurseForge project page");
+            // Both browser verdicts are decided after the plain-page control below, so a WebKit
+            // that renders no page at all is reported as unmeasured instead of as this app's fault.
+            BOOL pageRendered = web != nil && [web.URL.host hasSuffix:@"curseforge.com"] && web.title.length > 0;
+            BOOL downloadClicked = NO;
+            BOOL rendererWorks = NO;
             if (web) {
                 __block NSNumber *clickedDownload = nil;
-                // This is the visible Download control on the project's page, the exact route
-                // shown to the player. It is not an API or a guessed download URL.
-                [web evaluateJavaScript:@"(function(){var a=Array.from(document.querySelectorAll('a[href]')).find(function(x){return /\\/wow\\/addons\\/details(?:-damage-meter)?\\/download\\/[0-9]+(?:[?#]|$)/i.test(x.href);}); if(!a)return false; a.click(); return true;})()"
+                // This is the visible download affordance on the project's page, the route a
+                // person is shown. It is not an API or a guessed archive URL. CurseForge has
+                // changed its markup and label more than once (button text, accessible label,
+                // and link), so accept any visible control whose rendered or accessible name
+                // denotes download while preferring its documented file URL.
+                [web evaluateJavaScript:@"(function(){var all=Array.from(document.querySelectorAll('a[href],button,[role=button]'));var name=function(x){return [(x.innerText||''),(x.getAttribute('aria-label')||''),(x.getAttribute('title')||'')].join(' ').replace(/\\s+/g,' ').trim();};var visible=function(x){return x.offsetParent!==null;};var a=all.find(function(x){return visible(x)&&/\\/wow\\/addons\\/details\\/download\\/[0-9]+(?:[?#]|$)/i.test(x.href||'');})||all.find(function(x){return visible(x)&&/\\bdownload\\b/i.test(name(x));});if(!a)return false;a.click();return true;})()"
                       completionHandler:^(id value, NSError *error) {
                     clickedDownload = error ? @NO : @([value boolValue]);
                 }];
                 LiveWait(20.0, ^BOOL { return clickedDownload != nil; });
-                LiveCheck(clickedDownload.boolValue, @"the rendered project page exposes a clickable Download control");
-                if (clickedDownload.boolValue) {
+                downloadClicked = clickedDownload.boolValue;
+                if (downloadClicked) {
                         NSUInteger before = store.records.count;
                         LiveWait(180.0, ^BOOL { return store.records.count > before; });
                         TKAddonRecord *browserInstall = nil;
@@ -425,12 +437,22 @@ BOOL TKAddonHubLiveRun(UIWindow *window, void (^capture)(NSString *name)) {
                     reached = !web.isLoading && [web.URL.host hasSuffix:@"example.com"] && web.title.length > 0;
                     return reached;
                 });
-                // Reported, not graded: this only exists to tell a simulator-level rendering
-                // failure apart from a site that answers oddly, and neither is this app's to pass
-                // or fail. The CurseForge navigation above is the check that matters.
+                rendererWorks = reached;
                 LiveReport(@"INFO", [NSString stringWithFormat:@"plain page: %@ (title %@)",
                                      reached ? @"rendered" : @"did not render",
                                      web.title.length ? web.title : @"(none)"]);
+            }
+            // The control decides what the two browser checks mean. Rendered: grade them. Not
+            // rendered, by a page that needs nothing from this app: the page was never shown, so
+            // this run cannot say the browser is broken - it can only say it could not measure it.
+            if (pageRendered && downloadClicked) {
+                LiveCheck(YES, @"the in-app browser renders the real CurseForge project page");
+                LiveCheck(YES, @"the rendered project page exposes a clickable Download control");
+            } else if (web == nil || rendererWorks) {
+                LiveCheck(pageRendered, @"the in-app browser renders the real CurseForge project page");
+                LiveCheck(downloadClicked, @"the rendered project page exposes a clickable Download control");
+            } else {
+                LiveSkip(@"the in-app browser's CurseForge page and its Download control - this simulator's WebKit rendered no page at all, a plain page included");
             }
             if (web) {
                 NSUInteger before = store.records.count;
@@ -505,7 +527,12 @@ BOOL TKAddonHubLiveRun(UIWindow *window, void (^capture)(NSString *name)) {
             if ([line rangeOfString:@"http"].location != NSNotFound) dirtyLines += 1;
         }
         LiveCheck(hubLines > 0, @"the log carries addon-hub events");
+        LiveCheck([log rangeOfString:@"event=action"].location != NSNotFound,
+                  @"and the action contract's own lines");
         LiveCheck(dirtyLines == 0, @"and not one of them contains a URL");
+
+        TKAddonHubSetDiagnosticsEnabled(NO);
+        TKAddonHubLogFlush();
 
         printf("ADDON HUB LIVE %s: %ld passed, %ld failed, %ld not run (%s)\n",
                liveFailed == 0 ? "PASS" : "FAIL", (long)livePassed, (long)liveFailed, (long)liveSkipped,

@@ -1,0 +1,39 @@
+# WolkaraForever layer patch 0903 - the AppKit views test chooses Standard on a phone
+#
+# Why: on raven/integration a phone that never chose an interface follows its own hardware
+# (wolkaraforever/Touch/InterfaceMode.m), so a cleared interface key means the iPhone interface
+# there. The views test's Standard assertions cleared the key and expected iPadOS; on the iPhone
+# Duo simulator the host took several fingers and the test aborted. They now set "ipados".
+#
+# Applies to: tests/test_appkit_views.m
+# Upstream: no - follows the personal phone default, carried on raven/integration only.
+#
+--- a/tests/test_appkit_views.m	2026-12-05 09:09:18
++++ b/tests/test_appkit_views.m	2026-12-05 09:09:18
+@@ -231,6 +231,8 @@
+     // none and keeps single-touch input; iPhone shows them.
+     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+     [defaults removeObjectForKey:AKTouchControlsDefaultsKey];
++    // A phone that never chose follows its hardware (the iPhone interface), so Standard is chosen here.
++    [defaults setObject:@"ipados" forKey:@"WolkaraForeverInterfaceModeV1"];
+     // WolkaraForever: the on-screen controls are offered on every device this product runs on, not
+     // only on iPhone, so with no stored choice they are present here whatever the idiom. See
+     // wolkaraforever/Touch/TouchControls.m and docs/TOUCH_INPUT.md.
+@@ -291,7 +293,7 @@
+     [defaults setObject:@"ipados" forKey:@"WolkaraForeverInterfaceModeV1"];
+     plainHost=[NSClassFromString(@"AKHostView") new];
+     assert(!plainHost.multipleTouchEnabled && [plainHost valueForKey:@"_pinch"] == nil);
+-    [defaults removeObjectForKey:@"WolkaraForeverInterfaceModeV1"];
++    [defaults setObject:@"ipados" forKey:@"WolkaraForeverInterfaceModeV1"];
+     [defaults setBool:YES forKey:AKTouchControlsDefaultsKey];
+     id host=[NSClassFromString(@"AKHostView") new];
+     [host setValue:window forKey:@"nsWindow"];
+@@ -512,7 +514,7 @@
+     assert(((UIView *)mobileHost).multipleTouchEnabled && pinch != nil && pinch.enabled);
+     [(id)mobileHost touchTrackpadChanged:YES];
+     assert(((UIView *)mobileHost).multipleTouchEnabled && !pinch.enabled);
+-    [defaults removeObjectForKey:@"WolkaraForeverInterfaceModeV1"];
++    [defaults setObject:@"ipados" forKey:@"WolkaraForeverInterfaceModeV1"];
+ 
+     // Windows are numbered once each; with none on screen, none is found.
+     assert(window.windowNumber > 0 && other.windowNumber != window.windowNumber && panel.windowNumber != other.windowNumber);

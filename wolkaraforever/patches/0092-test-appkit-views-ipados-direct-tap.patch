@@ -1,0 +1,61 @@
+# WolkaraForever layer patch 0092 - the views test follows 0090's iPadOS direct tap
+#
+# Why: Tolkara edc3628's tests/test_appkit_views.m expects a finger on a Standard host without
+# on-screen controls to press the left button as it lands. 0090 (upstream #168) sends that finger
+# through the direct tap and drag path on iPadOS too: the pointer moves when the finger lands and
+# the click is posted on the lift. The platform's older tree upstream builds on has no such test,
+# so the two met only in this fork. The test now asserts the tap as 0090 defines it.
+#
+# Applies after: 0091-appkit-a-layer-detached-by-nil-keeps-its-place.patch
+# Applies to: tests/test_appkit_views.m
+#
+diff --git a/tests/test_appkit_views.m b/tests/test_appkit_views.m
+index b605101..a45f61d 100644
+--- a/tests/test_appkit_views.m
++++ b/tests/test_appkit_views.m
+@@ -98,6 +98,8 @@ static void user_notification_answered(CFTypeRef notification, CFOptionFlags fla
+ @property UIKeyModifierFlags modifierFlags;
+ @end
+ @implementation FixtureTouchEvent
++// The direct path (0090) asks which fingers are still down when one lifts; the fixture's one finger is the lifted one.
++- (NSSet<UITouch *> *)allTouches { return [NSSet set]; }
+ @end
+ @interface FixtureKeyResponder : NSResponder
+ @property unsigned downs, ups;
+@@ -245,24 +247,31 @@ int main(void) { @autoreleasepool {
+     assert(![plainHost valueForKey:@"_touchControls"] && !plainHost.multipleTouchEnabled);
+     // Without the controls a finger is a left click where it lands, and the
+     // pointer gets there first: a game's hover state (a login button's)
+-    // follows mouse-moved events. A pointer the game holds is not moved.
++    // follows mouse-moved events. With 0090 a Standard (iPadOS) finger takes the
++    // direct tap path: the pointer moves when the finger lands, and the click is
++    // the lift (a drag would press first). A pointer the game holds is not moved.
+     [NSApplication sharedApplication];
+     [plainHost setValue:window forKey:@"nsWindow"]; plainHost.frame=CGRectMake(0,0,200,100);
+     FixtureTouch *finger=[FixtureTouch new]; finger.type=UITouchTypeDirect; finger.point=CGPointMake(120,30);
+     FixtureTouchEvent *fingerEvent=[FixtureTouchEvent new];
+     [plainHost touchesBegan:[NSSet setWithObject:(UITouch *)finger] withEvent:(UIEvent *)fingerEvent];
+     NSEvent *arrive=[NSApp nextEventMatchingMask:UINT64_MAX untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES];
+-    NSEvent *down=[NSApp nextEventMatchingMask:UINT64_MAX untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES];
+     assert(arrive && arrive.type==NSEventTypeMouseMoved && CGPointEqualToPoint(arrive.locationInWindow,CGPointMake(120,70)));
+-    assert(down && down.type==NSEventTypeLeftMouseDown && CGPointEqualToPoint(down.locationInWindow,CGPointMake(120,70)) && down.deltaX==0 && down.deltaY==0);
++    assert(![NSApp nextEventMatchingMask:UINT64_MAX untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:NO]);
+     [plainHost touchesEnded:[NSSet setWithObject:(UITouch *)finger] withEvent:(UIEvent *)fingerEvent];
++    NSEvent *down=[NSApp nextEventMatchingMask:UINT64_MAX untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES];
++    assert(down && down.type==NSEventTypeLeftMouseDown && CGPointEqualToPoint(down.locationInWindow,CGPointMake(120,70)) && down.deltaX==0 && down.deltaY==0);
+     NSEvent *up=[NSApp nextEventMatchingMask:UINT64_MAX untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES];
+     assert(up && up.type==NSEventTypeLeftMouseUp);
++    // A held pointer without a physical mouse takes the same tap: 0090 decides by finger, as the
++    // mobile interface's 0055 does, so the lift is still a left click.
+     AKMouseSetCaptured(true);
+     [plainHost touchesBegan:[NSSet setWithObject:(UITouch *)finger] withEvent:(UIEvent *)fingerEvent];
+-    down=[NSApp nextEventMatchingMask:UINT64_MAX untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES];
+-    assert(down && down.type==NSEventTypeLeftMouseDown);
+     [plainHost touchesEnded:[NSSet setWithObject:(UITouch *)finger] withEvent:(UIEvent *)fingerEvent];
++    down=nil;
++    for (NSEvent *e; (e=[NSApp nextEventMatchingMask:UINT64_MAX untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES]);)
++        if (e.type==NSEventTypeLeftMouseDown) down=e;
++    assert(down);
+     AKMouseSetCaptured(false);
+     while([NSApp nextEventMatchingMask:UINT64_MAX untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES]) {}
+     // Mobile (WolkaraForeverInterfaceModeV1 = ios): the direct gestures need a second finger

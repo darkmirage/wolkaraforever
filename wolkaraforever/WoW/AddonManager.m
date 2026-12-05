@@ -1015,6 +1015,8 @@ NSArray<TKWoWAddon *> *TKWoWAddonsAtDirectory(NSString *directory) {
         WKLocalized(@"addons.tab.browse") ]];
     _mode.selectedSegmentIndex=(NSInteger)_tab; _mode.selectedSegmentTintColor=gold;
     _mode.accessibilityIdentifier=@"wow.addons.tabs";
+    // The phone launcher is portrait, where four equal segments cut "My Add-ons" short.
+    _mode.apportionsSegmentWidthsByContent=UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPhone;
     [_mode setTitleTextAttributes:@{NSForegroundColorAttributeName:UIColor.blackColor} forState:UIControlStateSelected];
     [_mode setTitleTextAttributes:@{NSForegroundColorAttributeName:WKMuted()} forState:UIControlStateNormal];
     [_mode addTarget:self action:@selector(changeMode:) forControlEvents:UIControlEventValueChanged];

@@ -2193,14 +2193,14 @@ static void TestIPadM5RenderProfile(void) {
           @[@"On-Screen Controls", @[@"wow.performance.gamepad"]],
           @[@"Controller Layout", @[@"wow.launcher.layoutCreate", @"wow.launcher.interfaceSetup",
                                     @"wow.launcher.layoutRestore", @"wow.launcher.layoutBackup"]],
-          @[@"Controller & Voice", @[@"wow.touchpad", @"wow.voice", @"wow.permissions"]]],
+          @[@"Controller & Voice", @[@"wow.touchpad", @"wow.voice", @"wow.voice.test", @"wow.permissions"]]],
         // Settings. The game's own files are edited only from Game Interface, Backup precedes
         // Restore because restore replaces data, and the reset is last. There is no "restore
         // defaults" row: the way back is the Automatic choice in the device sheet.
         @[@[@"Game", @[@"wow.edition", @"wow.preferences", @"wow.browserLogin"]],
           @[@"App", @[@"wow.language"]],
           @[@"Graphics & Power", @[@"wow.performance.deviceProfile", @"wow.performance.renderProfile",
-                                   @"wow.performance.audioAvoidHAL", @"wow.performance.overlay"]],
+                                   @"wow.performance.batterySaverMode", @"wow.performance.batterySaver"]],
           @[@"Game Interface", @[@"wow.performance.backup", @"wow.performance.restore",
                                  @"wow.performance.settingsFolder", @"wow.performance.reset"]],
           @[@"Support", @[@"wow.settings.repair", @"wow.settings.diagnostics",

@@ -117,9 +117,23 @@
 "home.performance.restore" = "Restore WoW UI Configuration";
 "home.performance.settingsFolder" = "Open Settings Folder";
 "home.performance.gamepad" = "Gamepad UI";
-"home.performance.overlay" = "Performance Overlay";
+"home.performance.batterySaverMode" = "Battery Saver Mode";
+"home.performance.batterySaverOptions" = "Battery Saver Options";
+"home.batterySaver.title" = "Battery Saver";
+"home.batterySaver.options.note" = "These apply while Battery Saver Mode is on, and take effect the next time you start the game. The choices are remembered either way.";
+"batterySaver.selected" = "Selected";
+"home.batterySaver.frameLimit.title" = "Frame limit";
+"home.batterySaver.frameLimit.message" = "Automatic is 60 FPS on power and 30 FPS on battery. Low Power Mode lowers any cap to 30 FPS; device temperature never changes it. Applies the next time you start the game.";
+"home.batterySaver.afk.title" = "AFK saver";
+"home.batterySaver.afk.message" = "After this long without input, the screen dims and the game is held at 10 FPS. The first touch, key, mouse action or controller action only wakes it. Applies the next time you start the game.";
+"home.batterySaver.frame.automatic" = "Automatic";
+"home.batterySaver.frame.30" = "30 FPS";
+"home.batterySaver.frame.60" = "60 FPS";
+"home.batterySaver.afk.2" = "2 minutes";
+"home.batterySaver.afk.5" = "5 minutes";
+"home.batterySaver.afk.10" = "10 minutes";
+"home.batterySaver.off" = "Off";
 "home.performance.renderProfile" = "Render profile: %@";
-"home.performance.audioAvoidHAL" = "Battery-saving sound";
 "home.performance.deviceProfile" = "Device profile: %@";
 "home.render.performance" = "Performance";
 "home.render.balanced" = "Balanced";
@@ -190,21 +204,22 @@
 "region.us" = "Americas";
 "region.kr" = "Korea";
 "region.tw" = "Taiwan";
+"region.cn" = "China";
 "locale.enUS" = "English";
 "locale.frFR" = "French";
 "locale.esES" = "Spanish";
 "locale.deDE" = "German";
+"locale.zhCN" = "Simplified Chinese";
 
 "home.settings.title" = "Settings";
 "home.settings.message" = "Updates install automatically while this app is open. Settings and addons are preserved. Startup preparation is separate from downloading updates.";
 "home.settings.repair" = "Verify and repair game files";
 "home.settings.diagnostics" = "Diagnostics and logs";
+"home.settings.addonDiagnostics" = "Add-On Manager diagnostics";
 "home.settings.networkHealthOn" = "Arm network health for next launch";
 "home.settings.networkHealthOff" = "Disarm network health for next launch";
 "home.settings.networkHealth.title" = "Network health armed";
 "home.settings.networkHealth.message" = "Experimental: the next game launch records anonymous TCP health counters for at most 15 minutes. It records no addresses, ports, names, payloads, credentials, or game data.";
-"home.settings.inputDiagnosticsOn" = "Turn on input diagnostics";
-"home.settings.inputDiagnosticsOff" = "Turn off input diagnostics";
 "home.settings.touchpadPointerOn" = "Use controller touchpad as mouse";
 "home.settings.touchpadPointerOff" = "Stop using controller touchpad as mouse";
 "home.settings.touchpadSpeed" = "Controller touchpad speed: %@";
@@ -446,6 +461,10 @@
 "touch.settings.shoulderSize.value" = "Shoulder button size · %.0f%%";
 "touch.settings.stickSize" = "Sticks and face button size";
 "touch.settings.stickSize.value" = "Sticks and face button size · %.0f%%";
+"touch.settings.moveSensitivity" = "Movement stick sensitivity";
+"touch.settings.moveSensitivity.value" = "Movement stick sensitivity · %.0f%%";
+"touch.settings.cameraSensitivity" = "Camera stick sensitivity";
+"touch.settings.cameraSensitivity.value" = "Camera stick sensitivity · %.0f%%";
 "touch.settings.outerTriggers" = "Triggers on the outside";
 "touch.settings.outerTriggers.simple" = "The simple layout has no triggers to move.";
 "touch.settings.sticksOnly" = "Sticks and jump only (hide the other buttons)";
@@ -632,6 +651,12 @@
 "addons.state.notVerifiedForForever" = "not verified for Forever";
 "addons.manage.note" = "Only this managed package can be changed. Existing folders are left alone.";
 "addons.manage.disabledNote" = "This package is stored privately and is not visible to World of Warcraft.";
+"addons.manage.owned" = "WolkaraForever installed this package. Disable moves its folder out of the game until you restore it; Remove deletes the files it installed, after asking.";
+"addons.manage.found" = "This folder was already in the game's AddOns folder. Disable and Pin need a package WolkaraForever installed; Remove deletes this folder, after asking.";
+"addons.remove.title" = "Remove %@?";
+"addons.remove.messageOwned" = "The files WolkaraForever installed for this package are deleted from the game. Your other add-ons, settings and game files are not touched.";
+"addons.remove.messageFound" = "This folder is deleted from the game's AddOns folder. Its settings and saved variables are not touched.";
+"addons.remove.now" = "Remove from device";
 "addons.pin" = "Pin this version";
 "addons.unpin" = "Allow updates again";
 "addons.remove" = "Remove from device";
@@ -640,7 +665,6 @@
 /* ---- Voice and dictation ---- */
 "voice.title" = "Push-to-Talk Button";
 "voice.test.title" = "Test Voice";
-"voice.test.open" = "Test Dictation";
 "voice.intro" = "Nothing here happens on its own. Until this is switched on and a button is set, the microphone is never opened and no controller behaves any differently.";
 "voice.heading.voice" = "Voice";
 "voice.enabled" = "Use a button to talk";
@@ -727,6 +751,7 @@
 "forever.error.settingValue" = "A setting value contains a space or a quote.";
 "forever.error.settingStore" = "A setting could not be stored.";
 "forever.error.unsupportedLanguage" = "The selected game language is not supported.";
+"forever.error.unsupportedRegion" = "The selected game region is not supported.";
 "forever.error.noBackupComponent" = "The backup component is not available in this build.";
 "forever.error.backupComponent" = "The backup component cannot be used in this build.";
 
@@ -739,6 +764,7 @@
 
 /* Add-on Hub: the three native tabs. */
 "addons.tab.myAddons" = "My Add-ons";
+"addons.tab.bundled" = "Bundled";
 "addons.tab.discover" = "Discover";
 "addons.tab.browse" = "Browse";
 
@@ -821,6 +847,23 @@
 "addons.discover.empty" = "There is nothing to discover for this game version.";
 "addons.discover.hint" = "Refresh asks CurseForge again.";
 
+/* ---- The Files import, explained before the picker opens ---- */
+"addons.import.explain.title" = "Import an add-on from Files";
+"addons.import.explain.message" = "Choose a ZIP that contains one add-on folder with its .toc file. The archive is checked before anything is written - its paths, its size and each file - and an archive that fails is refused without touching the game. An add-on imported this way is recorded, so it can be updated, disabled or removed from this page.";
+"addons.import.explain.choose" = "Choose a ZIP…";
+
+/* ---- Diagnostics: one switch per development aid, each with what it records ---- */
+"addons.diagnostics.title" = "Add-On Manager diagnostics";
+"addons.diagnostics.section.addons" = "Add-On Manager";
+"addons.diagnostics.section.input" = "Input";
+"addons.diagnostics.section.logs" = "Logs";
+"addons.diagnostics.events" = "Record Add-On Manager events";
+"addons.diagnostics.events.footer" = "Off by default. When it is on, the Add-On Manager records which action ran, whether it finished, failed, was cancelled or was refused, what kind of failure ended it, and how long it took, together with the provider kind, the package identifier and a short archive digest. It records no web addresses, file paths, API keys, cookies, page content or archive contents. While it is off, nothing is built and nothing is written. Lines go to wolkaraforever.log, one megabyte with one previous file, and can be read or shared from Diagnostics and logs on the home screen.";
+"addons.diagnostics.input" = "Input diagnostics";
+"addons.diagnostics.input.footer" = "Lets the controller inspector record what it receives while you play. Off by default and remembered on this iPad; the inspector writes nothing while it is off.";
+"addons.diagnostics.logs.title" = "Log file";
+"addons.diagnostics.logs.footer" = "Open Diagnostics and logs on the home screen to read or share it. The app's Documents folder holds the current log and the previous one.";
+
 /* ---- Chat Composer ---- */
 "chat.composer.state.opening" = "Opening chat…";
 "chat.composer.state.listening" = "Listening…";
@@ -857,7 +900,7 @@
 "login.status.off" = "Off";
 "login.status.on" = "On";
 "login.title" = "Battle.net Login (Experimental)";
-"login.explanation" = "Experimental compatibility feature. This is not WolkaraForever's normal login path. Your password and authenticator stay on Battle.net's official website; the launcher keeps no launch ticket, and saves the browser session only if you turn on Stay signed in. Use at your own risk.";
+"login.explanation" = "Experimental compatibility feature. This is not WolkaraForever's normal login path. Your password and authenticator stay on Battle.net's official website; the launcher keeps no launch ticket, and keeps the browser session only if you choose Stay signed in. Use at your own risk.";
 "login.enable" = "Enable experimental login";
 "login.disable" = "Disable experimental login";
 "login.clear" = "Clear sign-in data";
@@ -865,12 +908,9 @@
 "login.enable.message" = "This opt-in feature hands a one-use sign-in result to Forever only when you press Play. It may stop working without notice. It is not a replacement for normal in-game login. Use at your own risk.";
 "login.enable.confirm" = "I understand — enable";
 "login.cleared.title" = "Sign-in data cleared";
-"login.cleared.message" = "The browser session (in memory and saved), any pending launch ticket and the saved password were removed.";
+"login.cleared.message" = "The browser session, including a kept one, any pending launch ticket and the saved password were removed.";
 "login.failed" = "Sign-in did not finish. Cancel and try again.";
-"login.stay.on" = "Stay signed in";
-"login.stay.off" = "Stop staying signed in";
 "login.stay.title" = "Stay signed in?";
-"login.stay.message" = "Your Battle.net web session will be saved on this device so Play can sign in without your password. Anyone who can use this device or its app data could start the game as you. Turn it off or use Clear sign-in data to remove it.";
 "login.stay.confirm" = "Stay signed in";
 
 /* The launcher's tabs and settings lists. */
@@ -920,46 +960,6 @@
 "row.developer" = "Developer Options";
 "row.about" = "About";
 
-/* ---- Recovered from the merged feature branches ---- */
-"home.batterySaver.title" = "Battery Saver";
-"home.batterySaver.message" = "Both of these take effect the next time you start the game.";
-"home.batterySaver.frameLimit" = "Frame limit: %@";
-"home.batterySaver.frameLimit.title" = "Frame limit";
-"home.batterySaver.frameLimit.message" = "Automatic is 60 FPS on power and 30 FPS on battery. Low Power Mode, or a device that is running hot, lowers any cap to 30 FPS. Applies the next time you start the game.";
-"home.batterySaver.afk" = "AFK saver: %@";
-"home.batterySaver.afk.title" = "AFK saver";
-"home.batterySaver.afk.message" = "After this long without input, the screen dims and the game is held at 10 FPS. The first touch, key, mouse action or controller action only wakes it. Applies the next time you start the game.";
-"home.batterySaver.frame.automatic" = "Automatic";
-"home.batterySaver.frame.30" = "30 FPS";
-"home.batterySaver.frame.60" = "60 FPS";
-"home.batterySaver.afk.2" = "2 minutes";
-"home.batterySaver.afk.5" = "5 minutes";
-"home.batterySaver.afk.10" = "10 minutes";
-"home.batterySaver.off" = "Off";
-"controller.title" = "Controller Manager";
-"controller.enabled" = "Route physical controllers through virtual controller";
-"controller.section.routing" = "Routing";
-"controller.section.model" = "Controller and mapping";
-"controller.section.change" = "Change the mapping";
-"controller.status.disabled" = "Off. A physical controller reaches the game directly.";
-"controller.status.nocontroller" = "On, but no controller is connected. Connect one by Bluetooth or USB.";
-"controller.status.connecting" = "Starting the virtual controller…";
-"controller.status.pending" = "On. It starts when the game starts.";
-"controller.status.routing" = "On. One virtual controller is offered to the game.";
-"controller.status.failed" = "The virtual controller could not start, so nothing is being routed.";
-"controller.status.nofacade" = "This build cannot hide a physical controller from the game, so routing is refused rather than doubling every press.";
-"controller.binding.header" = "Physical control → what it drives";
-"controller.binding.unassigned" = "Not assigned";
-"controller.unavailable" = "not on this controller";
-"controller.reserved" = "  ·  system button";
-"controller.nomodels" = "No controller is connected.";
-"controller.learn" = "Reassign a control";
-"controller.learn.hint" = "Press or move the control you want to reassign, then choose what it drives.";
-"controller.cancel" = "Cancel reassigning";
-"controller.reset" = "Reset this controller to the standard layout";
-"controller.targets.title" = "What should it drive?";
-"controller.disclosure" = "Mappings are saved per controller model. Two identical controllers connected at the same time share one mapping, because iPadOS does not identify individual controllers. Nothing here changes World of Warcraft's own bindings or its gamepad setting.";
-
 /* ---- Saved game password, experimental Battle.net login ---- */
 "login.status.onSaved" = "On · password saved";
 "login.savedPassword.signIn" = "Sign in with the saved password";
@@ -975,4 +975,27 @@
 "login.savedPassword.forget.confirm" = "Forget";
 "login.savedPassword.failed.title" = "The password was not saved";
 "login.savedPassword.failed" = "This device did not keep the password: it needs a passcode, and the key needs this build's keychain access. The sign-in still happened, but the password will be asked for again.";
+"login.stay.turnOn" = "Stay signed in";
+"login.stay.turnOff" = "Stop staying signed in";
+"login.stay.message" = "This works the same way as any app that keeps you logged in: your Battle.net sign-in is kept on this device, so Play signs you in without the browser or your authenticator until Battle.net ends the session. Every Play asks for Face ID or your passcode first, and the game does not start without it. Turning this off, disabling experimental login or Clear sign-in data removes it.";
+"login.stay.reason" = "Sign in to Battle.net to play.";
+"login.stay.off.title" = "No longer signed in";
+"login.stay.off.message" = "The Battle.net sign-in kept on this device was removed. The next Play opens Battle.net's sign-in page.";
 "touch.key.savedPassword" = "Saved password";
+
+"touch.contract.missing" = "Touch buttons not found, so taps are plain clicks. Install TouchPlay with the add-on manager, then start the game and use Menu › Save settings once.";
+"touch.keyboard.password" = "Password";
+"touch.keyboard.username" = "User name";
+"touch.keyboard.gamebox" = "Game text box";
+"touch.keyboard.typePassword" = "Type password";
+"touch.chat.say" = "Say";
+"touch.chat.party" = "Party";
+"touch.chat.guild" = "Guild";
+"touch.chat.whisper" = "Whisper";
+"touch.chat.yell" = "Yell";
+"touch.chat.send" = "Send";
+"touch.walkStick" = "Walk stick";
+
+"home.launcher.interfaceMode.ipadtouch" = "iPad touch";
+"touch.fallback.title" = "iPad touch turned off";
+"touch.fallback.message" = "The game closed unexpectedly twice in a row in iPad touch mode, so WolkaraForever went back to iPadOS. You can choose iPad touch again under Interface Mode.";

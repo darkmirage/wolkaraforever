@@ -17,7 +17,7 @@
 	<key>TKPairingKeychainGroup</key>
 	<string>$(AppIdentifierPrefix)$(TOLKARA_KEYCHAIN_GROUP)</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>WolkaraForever uses Face ID to unlock the game password you chose to save on this device.</string>
+	<string>WolkaraForever uses Face ID to unlock the game password you chose to save on this device, and to confirm it is you before using the Battle.net sign-in you chose to keep.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>WolkaraForever looks up which port this device's own developer service uses, so it can prepare memory for the game you start. Nothing is sent to other devices.</string>
 	<key>NSBonjourServices</key>

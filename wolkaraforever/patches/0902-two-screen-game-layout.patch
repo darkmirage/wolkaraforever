@@ -11,17 +11,18 @@
 # Upstream: no - personal feature, carried on raven/integration only.
 #
 diff --git a/translation/AppKit/AppKit.m b/translation/AppKit/AppKit.m
+index e37131d..9b44679 100644
 --- a/translation/AppKit/AppKit.m
 +++ b/translation/AppKit/AppKit.m
-@@ -5,6 +5,7 @@
- #import "TouchControls.h"
- #import "AKTouchEventPump.h"
- #import "TouchGamepadLayout.h"
+@@ -9,6 +9,7 @@
+ #import "TouchAreas.h"
+ #import "TouchGamepad.h"
+ #import "BackgroundHold.h"
 +#import "TwoScreenLayout.h"
  
  // The guest screen's pixels per point, defined in Screens.m.
  CGFloat AKGuestBackingScale(void);
-@@ -492,9 +493,14 @@
+@@ -578,9 +579,14 @@ static BOOL AKMobileInterface(void) {
      ]];
      [self touchTrackpadChanged:_touchControls.trackpadEnabled];
  }

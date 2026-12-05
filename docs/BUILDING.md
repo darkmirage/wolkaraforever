@@ -1,6 +1,6 @@
 # Build and run WolkaraForever
 
-> Verified: 2026-11-16 · Source: `9680e63`
+> Verified: 2026-11-21 · Source: `8375cbb`
 
 This guide covers the mechanisms behind a WolkaraForever build: how the tree is assembled, the
 three ways the runtime can execute an application, and the commands that build, install, run,
@@ -20,6 +20,13 @@ never edited by hand; `wolkaraforever/tools/` is the layer that prepares and dri
    layer's files into the paths the engine's own build expects (`wolkaraforever/overlay.map`).
 3. The engine's project generator runs **after** the overlay, so layer files that arrive with
    the overlay are compiled rather than silently resolved to nil at runtime.
+
+The simulator suites that build their own fixture app (the touch, voice, controller, launcher
+pages and add-on hub suites) run `prepare.sh` with `WOLKARA_PREPARE_REUSE=1`, which keeps an existing
+`build/platform/` when nothing it is made from has changed (the committed `platform/`, every file
+of ours outside it, the local signing values and the generator's environment), so a second suite
+does not rebuild an identical tree. Builds, installs and packages never set it and always start
+from a fresh tree.
 
 `build/platform/` is ignored output and can be deleted at any time. Because the layer half comes
 from the working tree, `prepare.sh` says so out loud when the tree is dirty; `validate.sh` refuses
@@ -41,10 +48,10 @@ development launch can override it for one run with `--execution-mode=`.
 | Local signing | A page container derived from the application's code pages, signed with your own developer identity on a Mac, copied to the app's `Documents/LocalSigning/` | A signed page container (`SignedImage`) |
 | External JIT | A JIT enabler that attaches at launch, prepares memory, and detaches again | The `DebuggerArena`; the runtime refuses guest entry while anything is still attached |
 
-Before starting the game, Developer service verifies that every byte of its reserved memory is zero.
-It uses binary reads when the debugger supports them and hexadecimal reads otherwise. Both
-formats verify the entire reservation before the first page write. A short or nonzero read
-stops preparation.
+Before starting the game, Developer service proves that every byte of its reserved arena is zero.
+It reads each region back over the debug wire in hex-encoded chunks and rejects any nonzero byte;
+only after all of them pass does it write one zero byte at the start of each 16 KiB page and read
+that back. A short, nonzero, or failed read stops preparation before the first page write.
 
 Which build offers which mode:
 
@@ -53,10 +60,13 @@ Which build offers which mode:
 | `Tolkara` (the app `install.sh` builds) | Yes | Yes | Shown as unavailable: not included in this build |
 | `TolkaraDiagnostics` (the unsigned `.ipa`) | Shown as unavailable | Yes | Yes |
 
-The app asks the first time you start a game: starting with no mode chosen opens the chooser and
-the game starts once you choose, so the first choice cannot be skipped. Change it later with the
-**Execution Mode** button on the library screen. In a build made with `TOLKARA_MODE` set, that
-preselection becomes the stored choice on first use.
+A launch starts the game the way the build was made: `install.sh` builds `Tolkara`, which starts
+through the **Developer service**, and the unsigned package is built with **External JIT**
+preselected. The route is stored on first use, so later launches do not ask, and the shipped home page
+has no chooser. `TOLKARA_MODE` in `local.env` is what a build carries; a development launch can
+override it for one run with `--execution-mode=`. The chooser and the library's **Execution Mode**
+button belong to the development screens (`TolkaraDiagnostics` with a non-plain launch), not to the
+app a user installs.
 
 Each mode's own setup, and what to do when it is not ready, is in
 [Install WolkaraForever](INSTALLATION.md) and in
@@ -101,15 +111,17 @@ cp local.env.example local.env     # once: DEVELOPMENT_TEAM, TOLKARA_BUNDLE_ID
 wolkaraforever/tools/install.sh
 ```
 
-`install.sh` runs five steps and stops on the first failure:
+`install.sh` runs six numbered stages and stops on the first failure:
 
 0. **Guard** — refuses to install while the app or the game is running. Replacing the app
    underneath a live client corrupted its update index once; `--replace-running` stops it
    cleanly first, and `--force-kill` is the explicit escalation that is never implied.
 1. **Prepare** — `wolkaraforever/tools/prepare.sh`.
 2. **Build** — the engine's own `install.sh` on the prepared tree, which builds and signs our
-   code only, then installs it. `--build-only` stops here and never touches the device, so a
-   compile error costs nothing; with no iPad attached it builds for the generic iOS destination.
+   code only, then installs it. The wrapper relays a periodic line from the platform build log
+   while Xcode works; it never kills a slow build. `--build-only` stops here and never touches
+   the device, so a compile error costs nothing; with no iPad attached it builds for the generic
+   iOS destination.
 3. **After the install** — decided by `TOLKARA_MODE`
    (`wolkaraforever/tools/after_install.sh`): Developer service enrolls the developer service;
    Local signing checks that the page container for this build's executable is on the device;
@@ -138,12 +150,13 @@ wolkaraforever/tools/device_log.sh          # Documents/native-guest.log
 
 `launch.sh` refuses to launch while the app is already running rather than replacing the process,
 and it records the newest client error file before launching so the run can be judged afterwards.
-`--restart` stops the session with SIGTERM first so the client can close its own stores.
+`--restart` sends SIGTERM and waits 20 seconds, then escalates to SIGKILL and waits again, so a
+session that does not act on SIGTERM still closes its stores first where it can.
 
 `pilot.sh` is the scripted version of the same loop and is deliberately willing to refuse:
 `state`, `stop`, `install`, `launch`, `game`, `wait`, `view`, `crash`, `log`, `leave`, `return`,
-`restore`, `selftest`, `cycle`. Every command that launches records baselines first, so "did it
-fail?" is answered by comparison — a new file in `Documents/World of Warcraft/_forever_/Errors/`
+`restore`, `selftest`, `controls`, `cycle`. Every command that launches records baselines first, so
+"did it fail?" is answered by comparison — a new file in `Documents/World of Warcraft/_forever_/Errors/`
 or a new crash report means the launch failed.
 
 ## Run in the simulator
@@ -170,6 +183,11 @@ wolkaraforever/tools/open_xcode.sh          # prepare, generate, open build/plat
 wolkaraforever/tools/generate.sh            # generate only
 ```
 
+For a support investigation of host lifecycle or memory-warning failures, add
+`--host-lifetime-diagnostics` to the Xcode scheme's launch arguments. It writes the opt-in,
+host-only `host-lifetime-diagnostics.log` in Documents; it does not inspect guest memory or alter
+execution. Remove the argument after collecting the requested log.
+
 The project is generated disposable output — `generate.sh` rewrites it, so keep personal settings
 in `local.env`. An Xcode build of the `Tolkara` scheme carries the generic compatibility libraries
 (the same as `NATIVE_GUEST_SHIMS=GENERIC`), and its scheme starts the app without Xcode's
@@ -194,11 +212,17 @@ sideloading tool — or a JIT enabler it installs — signs the app with your ow
 provides the memory that External JIT needs.
 
 `package_altstore_ipa.sh` refuses a dirty source tree and verifies the result before reporting
-success. A maintainer can publish the same artifact for an existing tag with the manual
-**Experimental IPA** workflow, which builds and verifies it the same way; nothing is built or
-published on a tag push. `package_ipa.sh` writes its default output, and resolves any relative
-output path, from the repository root. For example, `build/ipa/Tolkara-unsigned.ipa` survives
-the next `prepare.sh` and is the same path a release workflow uploads.
+success; its default output is `build/ipa/wolkaraforever-unsigned.ipa`. A maintainer can publish
+the same artifact for an existing tag with the manual **Experimental IPA** workflow, which builds
+and verifies it the same way; nothing is built or published on a tag push. Both wrappers resolve a
+relative output path from the repository root, so `build/ipa/wolkaraforever-unsigned.ipa` survives
+the next `prepare.sh` and is the name the release workflow uploads. `package_ipa.sh` on its own
+keeps the engine packager's default name, `Tolkara-unsigned.ipa`, in the repository root.
+
+The app inside is `TolkaraDiagnostics.app` with External JIT preselected, and it appears on the
+device as **Tolkara**. [Install the unsigned External JIT app](SIDELOADING.md) is the page a user
+follows once they have the package: what the build can and cannot do, signing with their own Apple
+ID, the JIT enabler each launch needs, and the failures worth recognising.
 
 ## Test devices
 
@@ -213,6 +237,36 @@ deletes one. Do not create a simulator, and do not substitute a nearby device: a
 find its matrix device fails and says so. A simulator result is not evidence about physical Metal,
 authorization, or performance; say which device ran when you report a result.
 
+## Run the suites
+
+`wolkaraforever/tools/validate.sh` runs the suites on this Mac and writes a local report;
+`--full` adds the slow platform suites and `--device` the iPad. `--group <name>` runs one part of
+the same list (`mac`, `launcher`, `simulator` or `simulator-translation-addons`), so the parts can
+run on separate machines at once.
+
+On GitHub, the **Validate (manual)** workflow does exactly that: from the Actions tab, **Run
+workflow** with a branch or tag, and each group runs on its own machine, side by side, with a
+report per group in the run's summary. Each job's summary starts with `tested commit:` and the
+commit it checked out, which is the one to quote for a pull request. The launcher group runs once per device there, each on
+its own machine (`UI_POLICY_SIMULATORS` narrows the UI policy check to one device), because a
+hosted machine booting both simulators stopped responding. When a launcher page differs from its
+baseline there, the run keeps what that machine drew beside the baselines, as an artifact. A hosted machine
+has 7 GB and 3 cores, and a booting simulator starts some 800 processes, so the workflow turns
+off Spotlight, which was indexing the fresh disk during the boot. A machine can
+still stop responding while it boots a simulator, and its job then ends "cancelled" with no
+reason given; that is the machine, not a test, and **Re-run failed jobs** reruns just that job.
+Each job logs its free memory, load and largest processes once a minute, so such a stop leaves a
+trace. The workflow never runs by itself; it is never a required PR check. Pull requests instead
+run two non-simulator jobs: the layer/documentation gate and the native regression suite. The iPad
+rows are not part of any GitHub workflow, since they need the iPad. What differs on a hosted machine is set by
+the workflow:
+
+- `TOLKARA_SKIP_SIGNING_ENFORCEMENT=1`: GitHub's Macs run with System Integrity Protection off,
+  so macOS does not enforce code signing there; the three platform tests that check that
+  enforcement report skipped. On a normal Mac they run.
+- The launcher pages are drawn in UTC everywhere (the fixture sets it), so their reviewed
+  baselines match on any machine, whatever its time zone.
+
 ## Troubleshooting
 
 | Problem | What to do |
@@ -223,6 +277,8 @@ authorization, or performance; say which device ran when you report a result.
 | Developer service is "not ready" | The enrollment is missing: run `wolkaraforever/tools/install.sh` again with `TOLKARA_MODE=developer-service`, which enrolls for you. |
 | The app says a page container is missing | Build with `TOLKARA_MODE=local-signing`, or copy the container for this executable's SHA-256 into `Documents/LocalSigning/`. |
 | The app says External JIT is unavailable | That is the `Tolkara` build. External JIT is offered by the unsigned `TolkaraDiagnostics` `.ipa`. |
+| A simulator suite fails with `time limit: '…'` | That step (a compile, a boot, an install or a launch) hung, and the suite failed there rather than wait for ever. Nothing is killed: the message gives the hung process's pid, and it is left running for you to deal with (a hang is reported, never repaired). Rerun; a first boot and a compile get 15 minutes (`FIXTURE_COMPILE_LIMIT` for the compile), launching a fixture and checking that it is not already running `FIXTURE_LAUNCH_LIMIT` (300 by default), every other step `FIXTURE_STEP_LIMIT` seconds (300 by default). |
+| A simulator suite fails with `fixture: … is already running on this simulator (pid …)` | A copy of that test app is still running, perhaps from a `--stay` session or an earlier run that hit its time limit. The suite leaves a running app alone rather than end it: quit it yourself, then run the suite again. |
 | A `devicectl` call hangs | Lock the iPad, unlock it, confirm trust and Developer Mode, then rerun `wolkaraforever/tools/preflight.sh`. |
 
 Read [Compatibility](../COMPATIBILITY.md) for the support boundary, and
